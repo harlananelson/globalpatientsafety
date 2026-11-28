@@ -3180,3 +3180,13 @@ Corrections from faers-mobi to the earlier plan:
 - the notify-first rule applies before `deploy_to_vps.sh`.
 
 Open decisions D1–D5 are on the sheet.
+
+## 2026-11-28 — D1 decided: headline EB05 = latest smoothed value
+
+Harlan chose D1 (i): faers.mobi's headline EB05 per drug–event pair will be the
+correctly computed EWMA (s_t = 0.3·x_t + 0.7·s_{t−1}) at the most recent flagged
+quarter, not the peak over all flagged quarters. Reason: the site should show where a
+signal stands now; the peak is biased upward and grows with the number of quarters.
+Measured on the Oct-17 build: median EB05 × 0.49, rankings within a drug change
+(ivosidenib ρ 0.57), 195 of 571 published pairs fall below 2. Consequence: step 24
+(articles quoting EB05 values or rankings) is required, not optional. Remaining: D2–D5.
