@@ -68,7 +68,7 @@ Rscript scripts/clean_contingency_source.R faers
 
 ```bash
 FAERS_PIPELINE_SOURCE=fda \
-FAERS_FROM_QUARTER=2004Q1 \
+FAERS_FROM_QUARTER=2018Q1 \
 FAERS_TO_QUARTER=<YYYYQN> \
 Rscript scripts/run_pipeline.R
 ```

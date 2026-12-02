@@ -3236,3 +3236,16 @@ Remaining: D5.
 Portfolio's scores therefore change once; event counts stay capped at 300 until then.
 Nov 18 full refresh: finished 13:13 UTC, 1,807 drugs, 208 fresh, 1,599 fetched, 0 failed.
 All of D1–D5 are decided.
+
+## 2026-12-02 — Corrections and the old-EB05 baseline
+
+- Baseline saved: `~/data/globalpatientsafety/eb05-baseline-2026-12-02/` (export sha256
+  7118ce7a…, 401,527 rows; meta; VPS Portfolio cache, 1,807 drugs, all ok). Monitor values
+  are NOT saved yet, so step 14 is not complete.
+- Refresh steps: FAERS_FROM_QUARTER is 2018Q1, not 2004Q1 (faers-mobi; the contingency
+  folders start at year=2018). Repo copy fixed; the reMarkable copy still says 2004Q1.
+- D1 source: ×0.55 / ×0.49 were measured on the JULY data with only the code changed, 5 drugs,
+  617 pairs. My D1 entry said the Oct-17 build; that was wrong.
+- faers-mobi reports (not verified by this seat): raw EB05 in Oct-17 is a median 0.38 of July
+  for 2025Q3 pairs in both builds, 91% with equal observed counts. Cause not found. So the
+  D3 drop may not be a smoothing effect and may recur in a rebuild.
