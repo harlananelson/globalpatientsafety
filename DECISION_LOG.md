@@ -3199,3 +3199,20 @@ deploy once the #122 RxNorm ingredient table exists. Reason: the EB05 inflation 
 live defect, `n_unique` is a missing enhancement; holding the fix for it keeps wrong
 numbers published longer. Adding ingredient-level fields later adds columns and does
 not change published EB05. Remaining: D3–D5.
+
+## 2026-12-02 — D3 decided: discard Oct-17, rebuild, deploy gated on the drop
+
+Harlan chose D3 (i): discard the Oct-17 parquet and rebuild (old and fixed smoothing on
+the same refreshed data). Condition: do NOT deploy the rebuild until the fall in flagged
+pairs (1.72M → 568k) is explained or shown not to recur. Rebuilding does not explain it,
+and the same code on similar data may reproduce it. This gates steps 12–16.
+
+**Correction to the D1 entry (2026-11-28).** "Latest" is the value at the last FLAGGED
+quarter, which can be years old, so "where a signal stands now" was wrong. The 571 pairs
+were the pairs compared, not all published pairs. Open: keep last-flagged with its
+quarter shown, or use the latest quarter regardless of flagging (not measured).
+
+**Correction to the D2 entry (2026-12-02).** That adding n_unique leaves published EB05
+unchanged was inference; the n_unique specification has not been read. Choice unchanged.
+
+Remaining: the D1 question above, D4, D5.
