@@ -3249,3 +3249,13 @@ All of D1–D5 are decided.
 - faers-mobi reports (not verified by this seat): raw EB05 in Oct-17 is a median 0.38 of July
   for 2025Q3 pairs in both builds, 91% with equal observed counts. Cause not found. So the
   D3 drop may not be a smoothing effect and may recur in a rebuild.
+
+## 2026-12-02 — One-quarter raw EB05 test, and Portfolio matching
+
+- Harlan approved asking faers-mobi to refit one quarter (2025Q3) from July's inputs with
+  today's code before any rebuild. Requested; result pending.
+- Checked here: tiopronin × Cystinuria 2025Q3, observed 3 in both builds, raw EB05 3593.1
+  (July) vs 123.8 (Oct-17). The 0.38 median is still faers-mobi's number.
+- Portfolio export switch is on branch portfolio-export (97ff2a3), not deployed. Harlan
+  approved fixing the matching; he sees every removed row before any deploy. The live
+  Portfolio shows wrong rows today (Sodium Acetate lists heparin sodium).
