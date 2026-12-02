@@ -3259,3 +3259,10 @@ All of D1–D5 are decided.
 - Portfolio export switch is on branch portfolio-export (97ff2a3), not deployed. Harlan
   approved fixing the matching; he sees every removed row before any deploy. The live
   Portfolio shows wrong rows today (Sodium Acetate lists heparin sodium).
+
+## 2026-12-02 — Harlan asked for an automated way to keep the data updated
+
+Design to be proposed and approved before building. Also: Portfolio matching revised on
+portfolio-export (7b20414): 1,838 rows removed across 27 products, 9 products lose all
+signals; list in docs/portfolio-removed-rows-2026-12-02.md on that branch. Awaiting Harlan's
+review. The one-quarter test is waiting for a signal-compute session (brief written).
