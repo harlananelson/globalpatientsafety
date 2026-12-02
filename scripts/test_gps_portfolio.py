@@ -378,8 +378,25 @@ class ExportTests(unittest.TestCase):
                 dict(SIG, drug="prolastin liquid", ingredient="alpha-1 antitrypsin"),
                 dict(SIG, drug="barium", ingredient="barium")]
         drug = {"key": "barium", "ingredients": ["barium"], "brand_names": ["LIQUID E-Z-PAQUE"]}
-        got = {k[0] for k in gp.ExportIndex(rows).candidates(drug)}
+        index = gp.ExportIndex(rows)
+        got = {k[0] for k in index.candidates(index.prepare(drug))}
         self.assertEqual(got, {"barium"})
+
+    def test_salt_word_does_not_pull_other_drugs(self):
+        rows = [dict(SIG, drug="heparin sodium", ingredient="heparin"),
+                dict(SIG, drug="valproate sodium", ingredient="valproic acid"),
+                dict(SIG, drug="sodium acetate", ingredient="acetic acid")]
+        drug = {"key": "a", "ingredients": ["sodium acetate"], "brand_names": ["SODIUM ACETATE"]}
+        got = gp.ExportIndex(rows).entry(drug, {})["rows"]
+        self.assertEqual([r["drug"] for r in got], ["sodium acetate"])
+
+    def test_packaging_words_do_not_hide_our_rows(self):
+        rows = [dict(SIG, drug="technescan pyp", ingredient="pyrophosphate"),
+                dict(SIG, drug="technescan hdp", ingredient="oxidronate")]
+        drug = {"key": "a", "ingredients": ["technetium tc 99m pyrophosphate kit"],
+                "brand_names": ["TECHNESCAN PYP KIT"]}
+        got = gp.ExportIndex(rows).entry(drug, {})["rows"]
+        self.assertEqual([r["drug"] for r in got], ["technescan pyp"])
 
 
 class ValidateTests(unittest.TestCase):

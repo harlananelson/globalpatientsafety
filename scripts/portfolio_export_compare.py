@@ -15,7 +15,7 @@ def opener(req, timeout=0):
 new = gp.SignalCache(tempfile.mkdtemp()); old = gp.SignalCache(base + "/vps_cache/signals")
 t = time.time(); print(gp.refresh_export(idx, new, opener=opener))
 print(f"seconds {time.time()-t:.1f}  peak MB {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss//1024}")
-c = collections.Counter(); out = []
+c = collections.Counter(); out = []; removed = []
 for d in gp.group_products(idx["applications"]):
     o, n = old.get(d["key"]), new.get(d["key"])
     if not o or not o.get("ok"): c["no old entry"] += 1; continue
@@ -38,9 +38,14 @@ for d in gp.group_products(idx["applications"]):
     if so["state"] != sn["state"]: c[f"state {so['state']} -> {sn['state']}"] += 1
     tops = [[(x["event"], x["eb05"]) for x in s["top_signals"]] for s in (so, sn)]
     if tops[0] != tops[1]: c["top-5 differs, " + ("capped" if cap else "not capped")] += 1
+    if lost: removed.append((d["label"], lost))
     if lost: out.append(f"LOST  {d['label']} {d['ingredients']} aliases {sorted(al)} -> {n['aliases']}: {dict(lost)}")
     if gain and not cap: out.append(f"GAIN  {d['label']} {d['ingredients']} aliases {sorted(al)} -> {n['aliases']}: {dict(gain)}")
     if so["state"] != sn["state"]: out.append(f"STATE {d['label']} {so['state']} -> {sn['state']}")
     if tops[0] != tops[1]: out.append(f"TOP5  {'cap' if cap else 'nocap'} {d['label']}: {tops[0]} -> {tops[1]}")
+with open(report + ".removed.md", "w") as fh:
+    fh.write("# Every row the export switch removes\n\nEach line: name in the FAERS report, number of rows removed.\n")
+    for label, names in removed:
+        fh.write(f"\n## {label}\n\n" + "".join(f"- {a}: {m}\n" for a, m in sorted(names.items())))
 open(report, "w").write("\n".join(out) + "\n")
 for key in sorted(c): print(f"{c[key]:8d}  {key}")

@@ -363,18 +363,26 @@ def _row_names(row: dict[str, Any]) -> str:
             + _fold(str(row.get("reported_drug") or "")) + " ")
 
 
+def brand_terms(drug: dict[str, Any]) -> set[str]:
+    """Each brand and its first word, or the list ExportIndex prepared."""
+    if "brand_terms" in drug:
+        return drug["brand_terms"]
+    terms = set()
+    for brand in drug["brand_names"]:
+        folded = _fold(brand)
+        first = folded.split(" ")[0] if folded else ""
+        if folded:
+            terms.add(folded)
+        if len(first) >= 4:
+            terms.add(first)
+    return terms
+
+
 def _names_this_drug(names: str, drug: dict[str, Any]) -> bool:
     """The reported drug string names all our ingredients, or one of our brands."""
     if all(f" {ing} " in names for ing in drug["ingredients"]):
         return True
-    for brand in drug["brand_names"]:
-        folded = _fold(brand)
-        first = folded.split(" ")[0] if folded else ""
-        if folded and f" {folded} " in names:
-            return True
-        if len(first) >= 4 and f" {first} " in names:
-            return True
-    return False
+    return _names_our_brand(names, drug)
 
 
 def _is_coarser(alias: str, wanted: set[str]) -> bool:
@@ -392,13 +400,7 @@ def ingredient_aliases(rows: list[dict[str, Any]], drug: dict[str, Any]) -> set[
     wanted = set(drug["ingredients"])
     if len(wanted) != 1:
         return set()
-    exact = {f" {i} " for i in wanted}
-    for brand in drug["brand_names"]:
-        folded = _fold(brand)
-        exact.add(f" {folded} ")
-        first = folded.split(" ")[0] if folded else ""
-        if len(first) >= 4:
-            exact.add(f" {first} ")
+    exact = {f" {t} " for t in wanted | brand_terms(drug)}
     aliases: set[str] = set()
     for row in rows:
         got = _row_ingredients(row)
@@ -430,14 +432,7 @@ def _alias_is_specific(alias: str, rows: list[dict[str, Any]], drug: dict[str, A
 
 
 def _names_our_brand(names: str, drug: dict[str, Any]) -> bool:
-    for brand in drug["brand_names"]:
-        folded = _fold(brand)
-        first = folded.split(" ")[0] if folded else ""
-        if folded and f" {folded} " in names:
-            return True
-        if len(first) >= 4 and f" {first} " in names:
-            return True
-    return False
+    return any(f" {term} " in names for term in brand_terms(drug))
 
 
 def row_belongs(row: dict[str, Any], drug: dict[str, Any],
@@ -780,6 +775,10 @@ def fetch_export(opener: Opener | None = None) -> tuple[dict[str, Any], list[dic
     return meta, rows
 
 
+PACKAGING = re.compile(r"( (kit|in plastic container|copackaged))+$")
+ISOTOPE = re.compile(r"\b(i|tc|f|ga|lu|rb|in|y|tl|cu) (\d{2,3}m?)\b")
+
+
 class ExportIndex:
     """Export rows grouped by reported drug name.
 
@@ -810,18 +809,14 @@ class ExportIndex:
 
     def _one_substance(self, word: str) -> bool:
         """False for a brand first word used by different drugs (liquid, children)."""
+        if word in ("children", "childrens"):  # FAERS leaves these names unresolved
+            return False
         sets = {frozenset(_row_ingredients(self.rows[k][0])) for k in self.by_word.get(word, ())}
         sets.discard(frozenset())
         return not sets or bool(frozenset.intersection(*sets))
 
     def candidates(self, drug: dict[str, Any]) -> set[tuple[str, str]]:
-        terms = set(drug["ingredients"])
-        for brand in drug["brand_names"]:
-            folded = _fold(brand)
-            terms.add(folded)
-            first = folded.split(" ")[0] if folded else ""
-            if len(first) >= 4 and (first in drug["ingredients"] or self._one_substance(first)):
-                terms.add(first)
+        terms = set(drug["ingredients"]) | brand_terms(drug)
         found: set[tuple[str, str]] = set()
         for term in terms - {""}:
             # names of one word, or the rarest-word set filtered to the phrase
@@ -839,7 +834,30 @@ class ExportIndex:
             found |= self.by_ingredient.get(ing, set())
         return found
 
+    def prepare(self, drug: dict[str, Any]) -> dict[str, Any]:
+        """The drug with names fit for matching the whole export.
+
+        Packaging words come off (TECHNESCAN PYP KIT -> technescan pyp), isotopes
+        get both spellings (i 131, i131), and a brand first word shared by
+        different substances (sodium, liquid, children) is not a brand.
+        """
+        ingredients = sorted({PACKAGING.sub("", i).strip() or i for i in drug["ingredients"]})
+        terms = set()
+        for brand in drug["brand_names"]:
+            full = PACKAGING.sub("", _fold(brand)).strip()
+            words = full.split()
+            if not words:
+                continue
+            if len(words) > 1 or self._one_substance(full) or full in ingredients:
+                terms.add(full)
+            if len(words[0]) >= 4 and (words[0] in ingredients or self._one_substance(words[0])):
+                terms.add(words[0])
+        for term in list(terms):
+            terms.add(ISOTOPE.sub(r"\1\2", term))
+        return dict(drug, ingredients=ingredients, brand_terms=terms)
+
     def entry(self, drug: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+        drug = self.prepare(drug)
         keys = self.candidates(drug)
         firsts = [self.rows[k][0] for k in sorted(keys)]
         aliases = ingredient_aliases(firsts, drug)
