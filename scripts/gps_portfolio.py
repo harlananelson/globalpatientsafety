@@ -37,6 +37,7 @@ failed is "not_checked". Neither is ever shown as "no signals".
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import io
 import json
@@ -58,6 +59,8 @@ PATH = "/portfolio"
 
 DRUGSFDA_URL = "https://download.open.fda.gov/drug/drugsfda/drug-drugsfda-0001-of-0001.json.zip"
 FAERS_URL = os.environ.get("GPS_PORTFOLIO_FAERS_URL", "https://faers.mobi/signals")
+EXPORT_URL = os.environ.get("GPS_PORTFOLIO_EXPORT_URL", FAERS_URL + "/export")
+EXPORT_TIMEOUT_S = 180
 FAERS_HUMAN = "https://faers.mobi/?q="
 SOURCE_PRODUCTS = "Drugs@FDA via openFDA bulk download"
 SOURCE_SIGNALS = "faers.mobi/signals"
@@ -567,8 +570,11 @@ def gather_rows(drug: dict[str, Any], opener: Opener | None = None,
 
 
 def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
-                   query_name: str = "") -> dict[str, Any]:
-    aliases = ingredient_aliases(rows, drug)
+                   query_name: str = "", aliases: set[str] | None = None,
+                   n_rows: int | None = None) -> dict[str, Any]:
+    if aliases is None:
+        aliases = ingredient_aliases(rows, drug)
+    n_rows = len(rows) if n_rows is None else n_rows
     kept = [r for r in rows if row_belongs(r, drug, aliases)
             and isinstance(r.get("n"), (int, float)) and r["n"] >= MIN_N]
     seen: set[str] = set()
@@ -594,7 +600,7 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
     label_unknown = events_where(lambda r: r.get("novel") not in ("novel", "known"))
     rising = events_where(lambda r: r.get("trend") in ("Accelerating", "Rising", "New"))
     trend_unknown = events_where(lambda r: not r.get("trend"))
-    if not rows:
+    if not n_rows:
         state = "none_isolated"
     elif not kept:
         state = "other_products_only"
@@ -605,7 +611,7 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
         "state": state,
         "faers_query": query_name or None,
         "faers_aliases": sorted(aliases),
-        "faers_rows": len(rows),
+        "faers_rows": n_rows,
         "faers_rows_kept": len(kept),
         "events": len(seen),
         "events_novel": novel,
@@ -681,7 +687,9 @@ def resolve(drug: dict[str, Any], cache: SignalCache) -> dict[str, Any]:
         row.update({"state": "not_checked", "error": entry.get("error"),
                     "faers_link": fallback_link})
         return row
-    row.update(summarize_drug(drug, entry.get("rows") or [], entry.get("query") or ""))
+    aliases = set(entry["aliases"]) if "aliases" in entry else None
+    row.update(summarize_drug(drug, entry.get("rows") or [], entry.get("query") or "",
+                              aliases, entry.get("n_candidates")))
     return row
 
 
@@ -723,6 +731,146 @@ def refresh(index: dict[str, Any], cache: SignalCache, sponsor: str = "",
         else:
             stats["failed"] += 1
             log(f"FAIL  {drug['label'][:40]:40} {entry['error']}")
+    return stats
+
+
+# ---------------------------------------------------------------- bulk export
+
+def fetch_export(opener: Opener | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The whole /signals/export, checked against its meta before any use.
+
+    Raises UpstreamError when the export is rebuilding, partial, or does not
+    match its sha256 and row count. The caller has then changed nothing.
+    """
+    open_ = opener or urllib.request.urlopen
+
+    def get(url: str) -> bytes:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        try:
+            with open_(req, timeout=EXPORT_TIMEOUT_S) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise UpstreamError(502, f"faers.mobi export returned HTTP {exc.code}") from exc
+        except (TimeoutError, OSError) as exc:
+            raise UpstreamError(503, "faers.mobi export did not respond") from exc
+
+    try:
+        meta = json.loads(get(EXPORT_URL + "/meta"))
+    except ValueError as exc:
+        raise UpstreamError(502, "faers.mobi export meta was not JSON") from exc
+    if not isinstance(meta, dict) or meta.get("current") is not True or meta.get("partial") is not False:
+        raise UpstreamError(503, "faers.mobi export is not current and complete")
+    if meta.get("min_n") != MIN_N:
+        raise UpstreamError(502, f"faers.mobi export min_n is {meta.get('min_n')}, not {MIN_N}")
+    blob = get(EXPORT_URL)
+    if hashlib.sha256(blob).hexdigest() != meta.get("sha256"):
+        raise UpstreamError(502, "faers.mobi export does not match its sha256")
+    rows = []
+    try:
+        with gzip.open(io.BytesIO(blob), "rt", encoding="utf-8") as fh:
+            for line in fh:
+                raw = json.loads(line)
+                rows.append({k: sys.intern(v) if isinstance(v, str) else v
+                             for k, v in raw.items() if k in KEEP_FIELDS})
+    except (OSError, EOFError, ValueError, AttributeError) as exc:
+        raise UpstreamError(502, "faers.mobi export could not be read") from exc
+    if not rows or len(rows) != meta.get("rows"):
+        raise UpstreamError(502, "faers.mobi export row count does not match its meta")
+    return meta, rows
+
+
+class ExportIndex:
+    """Export rows grouped by reported drug name.
+
+    The server used to choose which rows a drug's query returned. Here one rule
+    chooses the candidates, and row_belongs then decides as before. A reported
+    name is a candidate when any of these holds:
+      - its name contains one of our ingredients, brands, or brand first words
+        (a first word shared by different substances does not count)
+      - its resolved ingredients include one of ours
+      - it resolves to the same single ingredient as a name that is exactly
+        ours (so a synonym is judged on every name it covers)
+    """
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in rows:
+            key = (str(row.get("drug") or ""), str(row.get("ingredient") or ""))
+            self.rows.setdefault(key, []).append(row)
+        self.by_word: dict[str, set[tuple[str, str]]] = {}
+        self.by_ingredient: dict[str, set[tuple[str, str]]] = {}
+        self.names: dict[tuple[str, str], str] = {}
+        for key, group in self.rows.items():
+            self.names[key] = _row_names(group[0])
+            for word in self.names[key].split():
+                self.by_word.setdefault(word, set()).add(key)
+            for ing in _row_ingredients(group[0]):
+                self.by_ingredient.setdefault(ing, set()).add(key)
+
+    def _one_substance(self, word: str) -> bool:
+        """False for a brand first word used by different drugs (liquid, children)."""
+        sets = {frozenset(_row_ingredients(self.rows[k][0])) for k in self.by_word.get(word, ())}
+        sets.discard(frozenset())
+        return not sets or bool(frozenset.intersection(*sets))
+
+    def candidates(self, drug: dict[str, Any]) -> set[tuple[str, str]]:
+        terms = set(drug["ingredients"])
+        for brand in drug["brand_names"]:
+            folded = _fold(brand)
+            terms.add(folded)
+            first = folded.split(" ")[0] if folded else ""
+            if len(first) >= 4 and (first in drug["ingredients"] or self._one_substance(first)):
+                terms.add(first)
+        found: set[tuple[str, str]] = set()
+        for term in terms - {""}:
+            # names of one word, or the rarest-word set filtered to the phrase
+            sets = [self.by_word.get(w, set()) for w in term.split()]
+            for key in min(sets, key=len):
+                if f" {term} " in self.names[key]:
+                    found.add(key)
+        exact = {f" {t} " for t in terms}
+        extra: set[str] = set(drug["ingredients"])
+        for key in found:
+            got = _row_ingredients(self.rows[key][0])
+            if len(got) == 1 and " " + _fold(key[0]) + " " in exact:
+                extra |= got
+        for ing in extra:
+            found |= self.by_ingredient.get(ing, set())
+        return found
+
+    def entry(self, drug: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+        keys = self.candidates(drug)
+        firsts = [self.rows[k][0] for k in sorted(keys)]
+        aliases = ingredient_aliases(firsts, drug)
+        kept = [r for k in sorted(keys) if row_belongs(self.rows[k][0], drug, aliases)
+                for r in self.rows[k]]
+        return {
+            "key": drug["key"], "checked_at": _now(), "checked_ts": time.time(), "ok": True,
+            "rows": _merge(kept), "query": faers_query_names(drug)[0],
+            "aliases": sorted(aliases),
+            "n_candidates": sum(len(self.rows[k]) for k in keys),
+            "source": "export", "through": meta.get("through"), "export_sha256": meta.get("sha256"),
+        }
+
+
+def refresh_export(index: dict[str, Any], cache: SignalCache, sponsor: str = "",
+                   opener: Opener | None = None) -> dict[str, Any]:
+    """Fill every drug from one export download. A bad export changes nothing."""
+    meta, rows = fetch_export(opener)
+    if sponsor:
+        drugs, _ = match_products(index, sponsor)
+    else:
+        drugs = group_products(index.get("applications") or [])
+    exported = ExportIndex(rows)
+    del rows
+    stats: dict[str, Any] = {"drugs": len(drugs), "checked": 0, "no_rows": 0, "failed": 0,
+                             "through": meta.get("through")}
+    for drug in drugs:
+        entry = exported.entry(drug, meta)
+        stats["no_rows"] += not entry["rows"]
+        cache.put(entry)
+        stats["checked"] += 1
     return stats
 
 
@@ -1156,6 +1304,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="Print the /portfolio OpenAPI path object and exit")
     parser.add_argument("--refresh", action="store_true",
                         help="Serially fill the signal cache from faers.mobi and exit")
+    parser.add_argument("--export", action="store_true",
+                        help="With --refresh: fill from one faers.mobi bulk export download")
     parser.add_argument("--sponsor", default="", help="With --refresh: one company only")
     parser.add_argument("--max-age-days", type=float, default=FILL_MAX_AGE_DAYS)
     parser.add_argument("--pause", type=float, default=FILL_PAUSE_S,
@@ -1171,6 +1321,13 @@ def main(argv: list[str] | None = None) -> int:
     cache_dir = args.cache_dir or default_cache_dir()
     store = DrugsFdaStore(os.path.join(cache_dir, "drugsfda_index.json"))
     cache = SignalCache(os.path.join(cache_dir, "signals"))
+    if args.refresh and args.export:
+        try:
+            print(json.dumps(refresh_export(store.get(), cache, sponsor=args.sponsor)))
+        except UpstreamError as exc:
+            print(f"export refused, cache unchanged: {exc.message}", file=sys.stderr)
+            return 1
+        return 0
     if args.refresh:
         stats = refresh(store.get(), cache, sponsor=args.sponsor,
                         max_age_days=args.max_age_days, pause_s=args.pause,

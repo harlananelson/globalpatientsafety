@@ -4,6 +4,8 @@
   cd scripts && python3 -m unittest test_gps_portfolio
 """
 
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -319,6 +321,65 @@ class FillAndServeTests(unittest.TestCase):
                                          "", self.store, self.cache)[2])
         self.assertEqual(doc["n_returned"], 2)
         self.assertEqual(doc["next_offset"], 2)
+
+
+def export_opener(rows, n_rows=None, **meta_changes):
+    blob = gzip.compress("\n".join(json.dumps(r) for r in rows).encode("utf-8"))
+    meta = {"current": True, "partial": False, "min_n": 10, "rows": len(rows) if n_rows is None else n_rows,
+            "through": "2025Q4", "sha256": hashlib.sha256(blob).hexdigest()}
+    meta.update(meta_changes)
+
+    def opener(req, timeout=0):
+        return FakeResp(json.dumps(meta).encode() if req.full_url.endswith("/meta") else blob)
+    return opener
+
+
+class ExportTests(unittest.TestCase):
+    setUp = FillAndServeTests.setUp
+    tearDown = FillAndServeTests.tearDown
+    _no_network = staticmethod(FillAndServeTests._no_network)
+    doc = FillAndServeTests.doc
+
+    ROWS = [
+        dict(SIG, drug="clopidogrel", ingredient="clopidogrel", event="Low", eb05=2.5),
+        dict(SIG, drug="plavix", ingredient="clopidogrel", event="High", eb05=90.0),
+        dict(SIG, drug="humulin s", ingredient="insulin", event="Other"),
+        dict(SIG, drug="lantus", ingredient="insulin", event="Ours"),
+    ]
+
+    def fill_export(self, rows=None, **meta):
+        return gp.refresh_export(self.index, self.cache,
+                                 opener=export_opener(rows or self.ROWS, **meta))
+
+    def by_brand(self, brand):
+        return next(d for d in self.doc()["drugs"] if brand in d["brand_names"])
+
+    def test_export_ranks_across_reported_names(self):
+        self.fill_export()
+        self.assertEqual([s["event"] for s in self.by_brand("PLAVIX")["top_signals"]],
+                         ["High", "Low"])
+
+    def test_export_drops_neighbours(self):
+        self.fill_export()
+        self.assertEqual([s["event"] for s in self.by_brand("LANTUS")["top_signals"]], ["Ours"])
+
+    def test_export_bad_download_changes_nothing(self):
+        for bad in ({"current": False}, {"partial": True}, {"sha256": "x"},
+                    {"min_n": 5}):
+            with self.assertRaises(gp.UpstreamError):
+                self.fill_export(**bad)
+        with self.assertRaises(gp.UpstreamError):
+            gp.refresh_export(self.index, self.cache,
+                              opener=export_opener(self.ROWS, n_rows=99))
+        self.assertEqual({d["state"] for d in self.doc()["drugs"]}, {"pending"})
+
+    def test_shared_first_word_is_not_a_brand(self):
+        rows = [dict(SIG, drug="gammagard liquid", ingredient="immunoglobulin"),
+                dict(SIG, drug="prolastin liquid", ingredient="alpha-1 antitrypsin"),
+                dict(SIG, drug="barium", ingredient="barium")]
+        drug = {"key": "barium", "ingredients": ["barium"], "brand_names": ["LIQUID E-Z-PAQUE"]}
+        got = {k[0] for k in gp.ExportIndex(rows).candidates(drug)}
+        self.assertEqual(got, {"barium"})
 
 
 class ValidateTests(unittest.TestCase):
