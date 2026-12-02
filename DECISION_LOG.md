@@ -3190,3 +3190,12 @@ signal stands now; the peak is biased upward and grows with the number of quarte
 Measured on the Oct-17 build: median EB05 × 0.49, rankings within a drug change
 (ivosidenib ρ 0.57), 195 of 571 published pairs fall below 2. Consequence: step 24
 (articles quoting EB05 values or rankings) is required, not optional. Remaining: D2–D5.
+
+## 2026-12-02 — D2 decided: ship the refresh without n_unique
+
+Harlan chose D2 (i): the data refresh (new quarters + D1 EWMA fix, latest value) ships
+without `n_unique`; those fields are simply absent. `n_unique` follows in a later
+deploy once the #122 RxNorm ingredient table exists. Reason: the EB05 inflation is a
+live defect, `n_unique` is a missing enhancement; holding the fix for it keeps wrong
+numbers published longer. Adding ingredient-level fields later adds columns and does
+not change published EB05. Remaining: D3–D5.
