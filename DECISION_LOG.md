@@ -3216,3 +3216,13 @@ quarter shown, or use the latest quarter regardless of flagging (not measured).
 unchanged was inference; the n_unique specification has not been read. Choice unchanged.
 
 Remaining: the D1 question above, D4, D5.
+
+## 2026-12-02 — D1 settled (a); D4 decided: faers-pipeline
+
+- **D1 (a):** headline EB05 = correct EWMA at the last flagged quarter, with that quarter
+  shown beside it. Test the newest quarter regardless of flagging during the rebuild
+  (comparison only; switching would be a new decision).
+- **D4 (i):** the #122 reported-name → RxNorm ingredient table is built in faers-pipeline;
+  faers-mobi exposes it. Not a blocker for the refresh (D2).
+
+Remaining: D5.
