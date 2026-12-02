@@ -3226,3 +3226,13 @@ Remaining: the D1 question above, D4, D5.
   faers-mobi exposes it. Not a blocker for the refresh (D2).
 
 Remaining: D5.
+
+## 2026-12-02 — D5 decided: switch Portfolio to the bulk export, in this order
+
+1. Now: write and test the switch against today's export; compare with the current cache
+   for every drug.
+2. After the corrected EB05 is live: deploy the switch and refresh Portfolio.
+3. Last: enable the weekly timer.
+Portfolio's scores therefore change once; event counts stay capped at 300 until then.
+Nov 18 full refresh: finished 13:13 UTC, 1,807 drugs, 208 fresh, 1,599 fetched, 0 failed.
+All of D1–D5 are decided.
