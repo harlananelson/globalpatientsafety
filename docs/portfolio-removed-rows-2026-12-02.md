@@ -172,7 +172,6 @@ Each line: name in the FAERS report, number of rows removed.
 
 ## ORTHO TRI-CYCLEN 21 / ORTHO TRI-CYCLEN 28
 
-- ortho cyclen: 33
 - ortho evra: 3
 - ortho novum 1 35: 2
 - ortho-novum 777: 2
@@ -225,12 +224,6 @@ Each line: name in the FAERS report, number of rows removed.
 - potassium chloride for solution: 3
 - potassium chloride micro dispersible: 3
 - sodium sulfate potassium sulfate magnesium sulfate: 5
-
-## SALONPAS
-
-- salonpas arthritis pain: 1
-- salonpas pain relief: 11
-- salonpas pain relieving: 2
 
 ## SODIUM ACETATE
 
@@ -441,10 +434,6 @@ Each line: name in the FAERS report, number of rows removed.
 - piperacillin sodium tazobactam sodium: 3
 - sodium chloride sodium chloride solution for infusion bag pvc: 3
 - sodium iodide i131: 11
-
-## TECHNELITE / ULTRA-TECHNEKOW V4
-
-- ultra-technekow: 2
 
 ## TECHNETIUM TC 99M ALBUMIN AGGREGATED KIT
 

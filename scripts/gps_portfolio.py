@@ -775,7 +775,7 @@ def fetch_export(opener: Opener | None = None) -> tuple[dict[str, Any], list[dic
     return meta, rows
 
 
-PACKAGING = re.compile(r"( (kit|in plastic container|copackaged))+$")
+PACKAGING = re.compile(r"( (kit|in plastic container|copackaged|v\d))+$")
 ISOTOPE = re.compile(r"\b(i|tc|f|ga|lu|rb|in|y|tl|cu) (\d{2,3}m?)\b")
 
 
@@ -795,6 +795,8 @@ class ExportIndex:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for row in rows:
+            if "ethinylestradiol" in str(row.get("ingredient") or ""):
+                row["ingredient"] = row["ingredient"].replace("ethinylestradiol", "ethinyl estradiol")
             key = (str(row.get("drug") or ""), str(row.get("ingredient") or ""))
             self.rows.setdefault(key, []).append(row)
         self.by_word: dict[str, set[tuple[str, str]]] = {}
@@ -813,7 +815,15 @@ class ExportIndex:
             return False
         sets = {frozenset(_row_ingredients(self.rows[k][0])) for k in self.by_word.get(word, ())}
         sets.discard(frozenset())
-        return not sets or bool(frozenset.intersection(*sets))
+        if not sets or frozenset.intersection(*sets):
+            return True
+        counts: dict[frozenset[str], int] = {}
+        for key in self.by_word.get(word, ()):
+            got = frozenset(_row_ingredients(self.rows[key][0]))
+            if got:
+                counts[got] = counts.get(got, 0) + 1
+        # salonpas: most names are one substance set. row_belongs drops the rest.
+        return max(counts.values()) * 5 >= sum(counts.values()) * 3
 
     def candidates(self, drug: dict[str, Any]) -> set[tuple[str, str]]:
         terms = set(drug["ingredients"]) | brand_terms(drug)
