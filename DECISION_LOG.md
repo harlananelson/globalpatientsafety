@@ -3266,3 +3266,13 @@ Design to be proposed and approved before building. Also: Portfolio matching rev
 portfolio-export (7b20414): 1,838 rows removed across 27 products, 9 products lose all
 signals; list in docs/portfolio-removed-rows-2026-12-02.md on that branch. Awaiting Harlan's
 review. The one-quarter test is waiting for a signal-compute session (brief written).
+
+## 2026-12-02 — Weekly data check built; automatic updates ticketed
+
+- Harlan approved: weekly check now, tickets for the rest, his approval before any publish.
+- `scripts/check_data_freshness.py`, cron Mondays 07:40. It downloads and publishes nothing;
+  it opens or comments on one GitHub issue ("Data update available"). First result: FDA 2026Q3
+  available (local 2026Q2, live 2025Q4), RxNorm 2026-11-02 (local 2026-04-06), labels 74 days old.
+- Portfolio matching 822cd49: Salonpas, Ortho Cyclen, Ultra-Technekow kept. Infuvite Adult and
+  Mucinex stay removed (Infuvite Adult is a separate product; the Mucinex rows sat under the
+  wrong Mucinex product). 1,789 rows removed, 25 products. Not deployed.
