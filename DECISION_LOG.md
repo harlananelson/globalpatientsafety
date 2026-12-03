@@ -3291,3 +3291,15 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
 - The model-fit comparison scores both priors with the model only 0.3.0 was fitted to, so it
   favours 0.3.0.
 - Open for Harlan: whether this meets the D3 condition, and which package to use.
+
+## 2026-12-02 — Correction: the 0.3.0 prior fit depends on its preset limit
+
+- signal-compute refitted 2025Q3 with lower shape limits (I read wide.out; did not rerun).
+  GPS flags: 59,579 at 0.001 (October), 57,610 at 1e-4, 56,238 at 1e-5, 55,349 at 1e-6 (7.1% lost,
+  none gained). Tiopronin x Cystinuria EB05: 123.8, 10.3, 2.8, 1.97. Every fit stopped at its limit.
+- This replaces the earlier 66 of 5,000 and 117-127 figures, which came from a 2x change with the
+  rest of the prior fixed. Median October-flagged score moves under 0.1%; at 1e-6 the lowest 5% fall to
+  0.10x or less. Flags by 2+ methods not recomputed; one quarter only.
+- signal-compute says, at Harlan's request, 0.3.0 (f5171d5) was installed in the R 4.5 user library;
+  version confirmed here. A nix-store copy seen earlier today was 0.2.1; which one a build loads must
+  be checked. Disk 3.4 GB free.
