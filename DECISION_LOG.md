@@ -3276,3 +3276,18 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
 - Portfolio matching 822cd49: Salonpas, Ortho Cyclen, Ultra-Technekow kept. Infuvite Adult and
   Mucinex stay removed (Infuvite Adult is a separate product; the Mucinex rows sat under the
   wrong Mucinex product). 1,789 rows removed, 25 products. Not deployed.
+
+## 2026-12-02 — October score drop: cause found for 2025Q3 (signal-compute test)
+
+- Cause: safetysignal 0.3.0 fits the GPS prior to counts; 0.2.1 fits it to observed/expected
+  ratios. Same 2025Q3 input, package changed: flagged by 2+ methods 251,556 (0.2.1) vs 127,451
+  (0.3.0). 0.3.0 equals October on all 827,371 rows; the July file has 253,631.
+- Checked here: read ab.R, ab.out and the report (did not rerun). f5171d5 (GitHub main) differs
+  from 1ec83c3 (tested) only in flake.nix and flake.lock. The two installed copies found are
+  both 0.2.1 (R 4.5 user library, nix store). /tmp/ss-lib is gone. Disk 4.2 GB free.
+- Not shown: other quarters were not refitted, so the all-quarter drop (1.72M to 568k pairs) is
+  inferred to have the same cause. July's package version is inferred. The 0.3.0 fit stopped at
+  its preset limit (shape 0.001), and no refit with a wider limit has been run.
+- The model-fit comparison scores both priors with the model only 0.3.0 was fitted to, so it
+  favours 0.3.0.
+- Open for Harlan: whether this meets the D3 condition, and which package to use.
