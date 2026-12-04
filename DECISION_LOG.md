@@ -3303,3 +3303,16 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
 - signal-compute says, at Harlan's request, 0.3.0 (f5171d5) was installed in the R 4.5 user library;
   version confirmed here. A nix-store copy seen earlier today was 0.2.1; which one a build loads must
   be checked. Disk 3.4 GB free.
+
+## 2026-12-04 — Correction: the limit sensitivity came from a fit/scoring mismatch
+
+- signal-compute withdrew the "up to 4,230 flags lost; tiopronin 1.97" result. Cause: the 0.3.0 fit
+  truncates each gamma curve separately at N >= 1; compute_posterior uses untruncated weights.
+  Confirmed here in safetysignal f5171d5 R/prior.R (.marginal_nll and its comment, which says this
+  follows DuMouchel 1999 and openEBGM).
+- With the two steps made consistent, 2025Q3 GPS flags no longer depend on the limit: 70,227 (scoring
+  changed to match the fit) or about 77,308 (fit changed to truncate the whole mixture). Both add flags
+  vs October's 59,579, mostly 2-3 report pairs; neither loses any. Not rerun here.
+- Harlan: openEBGM is not this project's reference; his method and the current FDA method differ.
+  October's priors are very light (alpha/beta 0.001/0.006 and 0.37/0.55, under one pseudo-report each).
+- Open: Harlan has not chosen a prior approach. FAERS deploy on hold. 2+ method flags not recomputed.
