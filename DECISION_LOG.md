@@ -3368,3 +3368,9 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   Code tested, not committed, not deployed; the deploy waits for this seat's export comparison.
 - New export downloaded: ~/data/globalpatientsafety/export-2026-12-06/, sha256 75699f2f... matches
   faers-mobi. 337,533 rows vs 401,527 on 2026-11-19.
+- Export comparison (2026-11-19 vs 2026-12-06): 77,837 rows gone, 13,843 added, 323,690 in both (n equal in
+  145,327). 88% of gone rows had n 10-19 before. 1,412 drug strings gone (2,276 rows). A random sample of 300
+  gone pairs, looked up unhidden on live /signals: 154 now n < 10, 139 not returned at all (no quarter
+  flagged by 2+ methods), 7 medication_error. Roughly half fell below min_n and half stopped being flagged
+  (about ±6 points at this sample size). The off-label change is a small part: total medication_error hidden
+  went from 27,246 to 25,478. Not separated: how much comes from the new prior vs the new data build.
