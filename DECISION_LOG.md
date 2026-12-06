@@ -3347,3 +3347,10 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   response; drug queries pass. Still failing at 05:58 UTC with no load from me. My after-snapshot sent 3
   requests at a time from 03:40 to 05:47 UTC; 32 large drug queries returned 502/504. I ran the monitor
   once by hand; it commented on #135 the way cron does.
+- faers-mobi-e4 (not verified here): event-query 502s are a faers-mobi defect. Each event-wide query
+  peaks at about 4.7 GB on a 3.8 GB VM and the worker is killed. The fix (10677d3, values identical for all
+  567,725 pairs) waits for Harlan to deploy. My 32 failed queries are to be retried only after that deploy.
+- libtayo x Death matched "programmed death receptor-1" in the label. This is not new with this deploy:
+  21 other drug x Death pairs were already indication=true (e.g. opdivo). faers-mobi is asking Harlan
+  whether death-outcome PTs should ever count as indications, and about leucovorin x Anaemia.
+- /signals/export still 503; rebuilds exceeded the memory cap.
