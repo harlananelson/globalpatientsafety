@@ -3316,3 +3316,14 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
 - Harlan: openEBGM is not this project's reference; his method and the current FDA method differ.
   October's priors are very light (alpha/beta 0.001/0.006 and 0.37/0.55, under one pseudo-report each).
 - Open: Harlan has not chosen a prior approach. FAERS deploy on hold. 2+ method flags not recomputed.
+
+## 2026-12-05 — Live API baseline before faers-mobi's eb05 change
+
+- faers-mobi (branch d1-eb05-and-label-fixes, not deployed): eb05 becomes the corrected EWMA at the
+  last flagged quarter (new field eb05_quarter; old value as ewma_peak). Off-label uses join
+  medication_error; 77 pairs gain indication and 4 lose it; 26 move novel to known and 5 the reverse.
+- Saved ~/data/globalpatientsafety/api-baseline-2026-12-05/: 1,866 Portfolio drug queries (all 200
+  after two 504 retries, 203,112 rows), spot-check samples, monitor log (49/49). This also completes the
+  monitor part of step 14. Confirmed to faers-mobi-e4.
+- faers-mobi says the live data is already a 2026-12-05 Gamma(0.5, 0.5) prior build. Live tiopronin x
+  Cystinuria eb05 is 1.5442. That deploy has no entry here; the 2026-12-02 baseline predates it.
