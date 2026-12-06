@@ -3358,3 +3358,13 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   200, retried one at a time. On their 5,400 shared rows, ewma_peak equals the old eb05, n is unchanged,
   and no eb05 rose. Monitor 49/49 at 13:33 UTC; recovery commented on #135, which is still open.
   /signals/export still being rebuilt.
+
+## 2026-12-06 — Indication rule for fatal outcomes (Harlan, relayed by faers-mobi-e4)
+
+- Decision: PTs in MedDRA HLGT "Fatal outcomes" never count as indications. leucovorin x Anaemia stays an
+  indication. Relayed by faers-mobi; not said to this seat directly.
+- faers-mobi measured 72 pairs going indication true to false (70 x Death, aggrastat x Cardiac death,
+  risperidone x Hanging), 64 with n >= 10. Corrected count: 70 x Death pairs were indications before, not 21.
+  Code tested, not committed, not deployed; the deploy waits for this seat's export comparison.
+- New export downloaded: ~/data/globalpatientsafety/export-2026-12-06/, sha256 75699f2f... matches
+  faers-mobi. 337,533 rows vs 401,527 on 2026-11-19.
