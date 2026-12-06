@@ -3354,3 +3354,7 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   21 other drug x Death pairs were already indication=true (e.g. opdivo). faers-mobi is asking Harlan
   whether death-outcome PTs should ever count as indications, and about leucovorin x Anaemia.
 - /signals/export still 503; rebuilds exceeded the memory cap.
+- Memory fix live about 13:24 UTC (build api-257ee6f23630 src-10677d3). The 32 failed queries now return
+  200, retried one at a time. On their 5,400 shared rows, ewma_peak equals the old eb05, n is unchanged,
+  and no eb05 rose. Monitor 49/49 at 13:33 UTC; recovery commented on #135, which is still open.
+  /signals/export still being rebuilt.
