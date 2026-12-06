@@ -3327,3 +3327,8 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   monitor part of step 14. Confirmed to faers-mobi-e4.
 - faers-mobi says the live data is already a 2026-12-05 Gamma(0.5, 0.5) prior build. Live tiopronin x
   Cystinuria eb05 is 1.5442. That deploy has no entry here; the 2026-12-02 baseline predates it.
+- Added to the same faers-mobi deploy (8f456ba, pushed, not deployed): "ocular" matches "eye" in label
+  text (107 pairs novel to known; 24 eye pairs gain indication=TRUE), and a PT starting or ending in
+  "acute"/"chronic" also matches without that word (857 novel to known; "Acute abdomen" and "Chronic
+  fatigue syndrome" excluded). None move known to novel. The 2026-12-05 baseline covers it (rows carry
+  novel and indication).
