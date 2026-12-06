@@ -3332,3 +3332,18 @@ review. The one-quarter test is waiting for a signal-compute session (brief writ
   "acute"/"chronic" also matches without that word (857 novel to known; "Acute abdomen" and "Chronic
   fatigue syndrome" excluded). None move known to novel. The 2026-12-05 baseline covers it (rows carry
   novel and indication).
+
+## 2026-12-06 — faers-mobi eb05 deploy compared with the baseline
+
+- Deploy first seen 03:34 UTC (build api-ab6b0282228a src-8f456ba, through 2026Q2). After snapshot:
+  ~/data/globalpatientsafety/api-after-2026-12-06/ (compare.txt there).
+- Verified on 1,834 queries / 177,674 shared rows: ewma_peak equals the old eb05 on every row; n
+  unchanged; no eb05 rose; 105,727 fell; median new/old 0.957, p5 0.347. All rows have eb05_quarter.
+- Rows added or removed in queries capped at 300 come from re-sorting under the new eb05. In uncapped
+  queries 950 "Off label use" rows and 57 others dropped (new indications and off-label terms).
+- Likely wrong: libtayo x Death now indication=true. Questionable: leucovorin x Anaemia indication=true.
+  Sent to faers-mobi-e4.
+- Monitor failing since 03:32 UTC (GitHub #135): event-wide /signals queries return 502 and HEAD gets no
+  response; drug queries pass. Still failing at 05:58 UTC with no load from me. My after-snapshot sent 3
+  requests at a time from 03:40 to 05:47 UTC; 32 large drug queries returned 502/504. I ran the monitor
+  once by hand; it commented on #135 the way cron does.
