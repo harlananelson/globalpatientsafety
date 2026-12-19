@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import threading
 import time
@@ -34,6 +35,35 @@ SOURCE = "clinicaltrials.gov/api/v2"
 DISCLAIMER = (
     "Registry facts from ClinicalTrials.gov. Not efficacy or safety conclusions."
 )
+FAERS_HYPOTHESIS_NOTE = (
+    "FAERS disproportionality is a statistical hypothesis from spontaneous reports, "
+    "not proof of causation."
+)
+TRIAGE_MODEL = "grok-4.7-build"
+TRIAGE_DATE = "2026-12-17"
+TRIAGE_PUBLISHED_COUNTS = (
+    ("unclear", 7233),
+    ("known-on-label", 1992),
+    ("indication-confound", 1165),
+    ("mechanism-or-expected", 407),
+    ("genuine-novel", 384),
+    ("product-quality", 276),
+)
+TRIAGE_SOURCE = f"Grok label reading, {TRIAGE_MODEL}, run {TRIAGE_DATE}, 11,457 pairs"
+TRIAGE_LABEL_SOURCE = (
+    f"FDA label text as cached for the 2026-12-06 export; "
+    f"classified by {TRIAGE_MODEL}, {TRIAGE_DATE}"
+)
+TRIAGE_SOURCE_TYPE = "AI reading of cached FDA label text (not primary FAERS counts)"
+TRIAGE_MEANING = (
+    "AI label reading is separate from the live novel/known/? string-match flag on faers.mobi. "
+    "'Not on current label (Grok reading)' (genuine-novel) means not matched on the "
+    "current cached FDA label, not a confirmed signal or proof of causation. "
+    "'unclear' stays unclear (many unclear calls had empty cached label text)."
+)
+DEFAULT_TRIAGE_INDEX_PATH = "/var/cache/gps-portfolio/triage_index.json"
+INTERVENTION_PREFIX_RE = re.compile(r"^(drug|biological|combination product)\s*:\s*", re.I)
+DOSE_SUFFIX_RE = re.compile(r"\s+\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|ml|iu|units?|%)\b.*$", re.I)
 NCT_RE = re.compile(r"^NCT[0-9]{8}$")
 USER_AGENT = "globalpatientsafety-pipeline/1 (+https://globalpatientsafety.com/pipeline)"
 
@@ -104,6 +134,120 @@ CACHE_TTL_S = 600
 Opener = Callable[..., Any]
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _cache_lock = threading.Lock()
+_triage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_triage_lock = threading.Lock()
+
+
+def triage_display_label(cls: str | None) -> str:
+    if not cls:
+        return ""
+    if cls == "genuine-novel":
+        return "Not on current label (Grok reading)"
+    return str(cls)
+
+
+def faers_pair_link(drug: str, event: str) -> str:
+    return "https://faers.mobi/?" + urllib.parse.urlencode({"drug": drug, "event": event})
+
+
+def default_triage_summary() -> dict[str, Any]:
+    return {
+        "source": TRIAGE_SOURCE,
+        "label_source": TRIAGE_LABEL_SOURCE,
+        "source_type": TRIAGE_SOURCE_TYPE,
+        "meaning": TRIAGE_MEANING,
+        "hypothesis_note": FAERS_HYPOTHESIS_NOTE,
+        "model": TRIAGE_MODEL,
+        "run_date": TRIAGE_DATE,
+        "total_pairs": sum(n for _, n in TRIAGE_PUBLISHED_COUNTS),
+        "by_class": {k: v for k, v in TRIAGE_PUBLISHED_COUNTS},
+    }
+
+
+def load_triage_index(path: str | None = None) -> dict[str, Any] | None:
+    target = path if path is not None else os.environ.get("GPS_TRIAGE_INDEX_PATH", DEFAULT_TRIAGE_INDEX_PATH)
+    if not target:
+        return None
+    try:
+        mtime = os.path.getmtime(target)
+    except OSError:
+        return None
+    with _triage_lock:
+        hit = _triage_cache.get(target)
+        if hit and hit[0] == mtime:
+            return hit[1]
+    try:
+        with open(target, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or not isinstance(data.get("by_drug"), dict):
+            return None
+    except (OSError, ValueError):
+        return None
+    with _triage_lock:
+        _triage_cache[target] = (mtime, data)
+    return data
+
+
+def _intervention_candidates(name: str) -> list[str]:
+    raw = re.sub(r"\s+", " ", name.strip())
+    if not raw:
+        return []
+    out: list[str] = []
+    def add(val: str) -> None:
+        v = val.strip().casefold()
+        if v and v not in out:
+            out.append(v)
+    add(raw)
+    stripped = INTERVENTION_PREFIX_RE.sub("", raw).strip()
+    add(stripped)
+    no_dose = DOSE_SUFFIX_RE.sub("", stripped).strip()
+    add(no_dose)
+    if "(" in no_dose:
+        add(no_dose.split("(", 1)[0].strip())
+    return out
+
+
+def match_study_triage(interventions: list[str],
+                       triage_index: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not triage_index:
+        return []
+    by_drug = triage_index.get("by_drug") or {}
+    if not isinstance(by_drug, dict):
+        return []
+    seen: set[str] = set()
+    matches: list[dict[str, Any]] = []
+    for raw_name in interventions:
+        for cand in _intervention_candidates(raw_name):
+            entry = by_drug.get(cand)
+            if not entry or cand in seen:
+                continue
+            seen.add(cand)
+            top_pairs = []
+            for p in (entry.get("top_pairs") or [])[:2]:
+                cls = p.get("triage_class")
+                drug_name = str(p.get("drug") or cand)
+                event_name = str(p.get("event") or "")
+                top_pairs.append({
+                    "drug": drug_name,
+                    "event": event_name,
+                    "eb05": p.get("eb05"),
+                    "novel": p.get("novel"),
+                    "triage_class": cls,
+                    "triage_label": triage_display_label(cls),
+                    "triage_reason": p.get("triage_reason"),
+                    "triage_model": p.get("triage_model") or TRIAGE_MODEL,
+                    "triage_date": p.get("triage_date") or TRIAGE_DATE,
+                    "faers_pair_link": p.get("faers_pair_link") or faers_pair_link(drug_name, event_name),
+                })
+            matches.append({
+                "intervention": raw_name,
+                "matched_drug": cand,
+                "total_pairs": int(entry.get("total") or len(top_pairs)),
+                "by_class": dict(entry.get("by_class") or {}),
+                "top_pairs": top_pairs,
+            })
+            break
+    return matches
 
 
 class UpstreamError(Exception):
@@ -443,6 +587,21 @@ def html_document(title: str, body: str, notice: str = "") -> str:
     th, td {{ border: 1px solid #cbd5e1; padding: .4rem .5rem; text-align: left; vertical-align: top; }}
     th {{ background: #e7eef3; }}
     .notice {{ background: #fff7ed; border: 1px solid #9a3412; padding: .75rem 1rem; }}
+    .muted {{ color: #475569; }}
+    .triage-badge {{ display: inline-block; font-size: .85em; font-weight: 600; padding: .1rem .4rem; border-radius: 3px; border: 1px solid currentColor; }}
+    .triage-genuine-novel {{ background: #fef2f2; color: #7f1d1d; }}
+    .triage-known-on-label {{ background: #ecfdf5; color: #064e3b; }}
+    .triage-indication-confound {{ background: #eff6ff; color: #1e3a8a; }}
+    .triage-mechanism-or-expected {{ background: #f5f3ff; color: #4c1d95; }}
+    .triage-product-quality {{ background: #fff7ed; color: #7c2d12; }}
+    .triage-unclear {{ background: #f1f5f9; color: #334155; }}
+    .triage-detail {{ margin: .2rem 0 .35rem; font-size: .9em; }}
+    .triage-detail summary {{ cursor: pointer; color: #0b4f6a; font-weight: 500; }}
+    .triage-detail p {{ margin: .2rem 0 0; color: #1a2332; }}
+    .triage-summary {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; padding: .75rem 1rem; margin: 1rem 0; }}
+    .triage-summary h2 {{ font-size: 1rem; margin: 0 0 .4rem; }}
+    .triage-summary table {{ margin-top: .5rem; width: auto; }}
+    td ul {{ margin: 0; padding-left: 1.1rem; }}
     footer {{ color: #334155; padding: 1rem 1.25rem 2rem; }}
     footer a {{ color: #0b4f6a; }}
     :focus-visible {{ outline: 3px solid #0b4f6a; outline-offset: 2px; }}
@@ -517,6 +676,68 @@ def form_html(sponsor: str = "", status: str = "", phase: str = "",
 """
 
 
+def _triage_badge_class(cls: str) -> str:
+    safe = re.sub(r"[^a-z0-9-]+", "-", cls.casefold()).strip("-")
+    return f"triage-badge triage-{safe}" if safe else "triage-badge"
+
+
+def triage_summary_html(summary: dict[str, Any] | None = None) -> str:
+    info = summary or default_triage_summary()
+    rows = "".join(
+        f"<tr><td>{_esc(triage_display_label(cls) if cls == 'genuine-novel' else cls)}</td>"
+        f"<td>{_esc(cls)}</td><td>{count:,}</td></tr>"
+        for cls, count in info["by_class"].items()
+    )
+    return f"""
+<section class="triage-summary" aria-label="Grok label reading summary">
+  <h2>{_esc(info['source'])}</h2>
+  <p><strong>Source type:</strong> {_esc(info['source_type'])}. {_esc(info['label_source'])}.</p>
+  <p>{_esc(info['meaning'])} {_esc(FAERS_HYPOTHESIS_NOTE)}</p>
+  <details>
+    <summary>Class counts across {info['total_pairs']:,} classified FAERS pairs</summary>
+    <table>
+      <caption>Grok label reading counts ({_esc(info['model'])}, {_esc(info['run_date'])})</caption>
+      <thead>
+        <tr><th scope="col">Display label</th><th scope="col">Class</th><th scope="col">Pairs</th></tr>
+      </thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </details>
+</section>
+"""
+
+
+def _study_triage_html(matches: list[dict[str, Any]]) -> str:
+    if not matches:
+        return '<span class="muted">—</span>'
+    items = []
+    for m in matches:
+        for p in m.get("top_pairs") or []:
+            cls = p.get("triage_class")
+            if not cls:
+                continue
+            label = triage_display_label(cls)
+            badge = f'<span class="{_esc(_triage_badge_class(cls))}">{_esc(label)}</span>'
+            link = p.get("faers_pair_link") or ""
+            link_html = (
+                f'<a href="{_esc(link)}">{_esc(p["drug"])} × {_esc(p["event"])}</a>'
+                if link else f'{_esc(p["drug"])} × {_esc(p["event"])}'
+            )
+            reason = p.get("triage_reason")
+            model = p.get("triage_model") or TRIAGE_MODEL
+            run_date = p.get("triage_date") or TRIAGE_DATE
+            detail_html = ""
+            if reason:
+                detail_html = (
+                    f'<details class="triage-detail">'
+                    f'<summary>Reason ({_esc(model)}, {_esc(run_date)})</summary>'
+                    f'<p>{_esc(reason)} <span class="muted">({_esc(TRIAGE_SOURCE_TYPE)})</span></p>'
+                    f'</details>'
+                )
+            items.append(f"<li>{link_html} {badge}{detail_html}</li>")
+    return "<ul>" + "".join(items) + "</ul>" if items else '<span class="muted">—</span>'
+
+
 def _suggest_href(name: str, role: str) -> str:
     query = {"sponsor": name}
     if role != "lead":
@@ -554,6 +775,7 @@ def results_html(doc: dict[str, Any], status: str, phase: str) -> str:
         phases = ", ".join(study["phases"]) or "NA"
         cond = ", ".join(study["conditions"])
         drugs = ", ".join(study["interventions"])
+        triage_cell = _study_triage_html(study.get("faers_triage") or [])
         rows.append(
             "<tr>"
             f'<td><a href="{_esc(study["url"])}">{_esc(study["nct_id"])}</a></td>'
@@ -562,6 +784,7 @@ def results_html(doc: dict[str, Any], status: str, phase: str) -> str:
             f'<td>{_esc(phases)}</td>'
             f'<td>{_esc(cond)}</td>'
             f'<td>{_esc(drugs)}</td>'
+            f'<td>{triage_cell}</td>'
             f'<td>{_esc(study["role"])}</td>'
             "</tr>"
         )
@@ -574,6 +797,7 @@ Showing {doc["n_returned"]} of {doc["n_studies"]} matching studies.
 {"Ongoing studies only. Choose Any status to include completed and stopped trials." if doc.get("status_default") else "Phase and status counts below are for the studies shown."}</p>
 <p>By phase (shown): {_esc(phase_bits)}</p>
 <p>By status (shown): {_esc(status_bits)}</p>
+{triage_summary_html(doc.get("triage_summary"))}
 <table>
   <caption>ClinicalTrials.gov studies for {_esc(sponsor)}</caption>
   <thead>
@@ -584,6 +808,7 @@ Showing {doc["n_returned"]} of {doc["n_studies"]} matching studies.
       <th scope="col">Phase</th>
       <th scope="col">Conditions</th>
       <th scope="col">Interventions</th>
+      <th scope="col">FAERS label reading (Grok)</th>
       <th scope="col">Role</th>
     </tr>
   </thead>
@@ -636,9 +861,22 @@ def brief_text(doc: dict[str, Any]) -> str:
             lines.append("  Conditions: " + "; ".join(study["conditions"]))
         if study["interventions"]:
             lines.append("  Interventions: " + "; ".join(study["interventions"]))
+        for m in study.get("faers_triage") or []:
+            for p in m.get("top_pairs") or []:
+                label = triage_display_label(p.get("triage_class"))
+                lines.append(
+                    f"  FAERS Grok label reading ({p.get('triage_model', TRIAGE_MODEL)}, "
+                    f"{p.get('triage_date', TRIAGE_DATE)}): {p['drug']} x {p['event']} -> "
+                    f"{label} ({p.get('faers_pair_link', '')})"
+                )
         lines.append("  " + study["url"])
+    ts = doc.get("triage_summary") or default_triage_summary()
     lines.append("")
-    lines.append(DISCLAIMER)
+    lines.append("## " + ts["source"])
+    lines.append(f"{ts['source_type']}. {ts['label_source']}. {ts['meaning']}")
+    lines.append("Counts: " + ", ".join(f"{k} {v}" for k, v in ts["by_class"].items()))
+    lines.append("")
+    lines.append(DISCLAIMER + " " + FAERS_HYPOTHESIS_NOTE)
     return "\n".join(lines) + "\n"
 
 
@@ -665,7 +903,8 @@ def error_body(status: int, message: str, sponsor: str, fmt: str, accept: str,
 
 
 def handle_query(query: dict[str, str], accept: str,
-                 opener: Opener | None = None) -> tuple[int, str, bytes]:
+                 opener: Opener | None = None,
+                 triage_index: dict[str, Any] | None = None) -> tuple[int, str, bytes]:
     checked = validate(query)
     if "error" in checked:
         body = json.dumps({
@@ -675,6 +914,13 @@ def handle_query(query: dict[str, str], accept: str,
             "disclaimer": DISCLAIMER,
         }).encode("utf-8")
         return int(checked["status"]), "application/json; charset=utf-8", body
+    if triage_index is None:
+        triage_index = load_triage_index()
+    triage_summary = (
+        dict(triage_index["summary"])
+        if triage_index and isinstance(triage_index.get("summary"), dict)
+        else default_triage_summary()
+    )
     sponsor = checked["sponsor"]
     fmt = checked["format"]
     if not sponsor:
@@ -687,6 +933,7 @@ def handle_query(query: dict[str, str], accept: str,
                 "The list is a shortcut. A name that is not in the list is still searched as you typed it. "
                 "The default list is ongoing studies. "
                 "The default role is lead sponsor. Collaborator-only trials stay out unless you change the role.</p>"
+                + triage_summary_html(triage_summary)
             ),
         )
         return 200, "text/html; charset=utf-8", page.encode("utf-8")
@@ -707,6 +954,9 @@ def handle_query(query: dict[str, str], accept: str,
     except UpstreamError as exc:
         return error_body(exc.status, exc.message, sponsor, fmt, accept, checked["role"])
     doc = shape_payload(payload, sponsor, _now(), checked["role"])
+    for study in doc["studies"]:
+        study["faers_triage"] = match_study_triage(study.get("interventions") or [], triage_index)
+    doc["triage_summary"] = triage_summary
     # Filters echo so a client can see they were applied. They are not study facts.
     doc["status_filter"] = status_param or None
     doc["status_default"] = status_default

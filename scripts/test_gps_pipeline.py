@@ -292,13 +292,93 @@ class PipelineTests(unittest.TestCase):
 
     def test_html_names_the_lead_role(self):
         status, _c, body = gp.handle_query(
-            {"sponsor": "Sanofi", "format": "html"}, "", opener_ok
+            {"sponsor": "Sanofi", "format": "html"}, "", opener_ok, triage_index={}
         )
         text = body.decode()
         self.assertEqual(status, 200)
         self.assertIn('for="role"', text)
         self.assertIn("Lead sponsor only", text)
-        self.assertIn("<th scope=\"col\">Role</th>", text)
+        self.assertIn('<th scope="col">Role</th>', text)
+        self.assertIn('<th scope="col">FAERS label reading (Grok)</th>', text)
+        self.assertIn("Grok label reading, grok-4.7-build, run 2026-12-17, 11,457 pairs", text)
+
+    def test_triage_matching_and_rendering_on_pipeline(self):
+        triage_index = {
+            "summary": gp.default_triage_summary(),
+            "by_drug": {
+                "dupilumab": {
+                    "total": 2,
+                    "by_class": {"genuine-novel": 1, "unclear": 1},
+                    "top_pairs": [
+                        {
+                            "drug": "dupilumab",
+                            "event": "Example novel event",
+                            "eb05": 14.2,
+                            "novel": "novel",
+                            "triage_class": "genuine-novel",
+                            "triage_reason": "Event not named in cached label.",
+                            "triage_model": "grok-4.7-build",
+                            "triage_date": "2026-12-17",
+                            "faers_pair_link": "https://faers.mobi/?drug=dupilumab&event=Example+novel+event",
+                        },
+                        {
+                            "drug": "dupilumab",
+                            "event": "Example unclear event",
+                            "eb05": 8.1,
+                            "novel": "?",
+                            "triage_class": "unclear",
+                            "triage_reason": "Cached label paste empty.",
+                            "triage_model": "grok-4.7-build",
+                            "triage_date": "2026-12-17",
+                            "faers_pair_link": "https://faers.mobi/?drug=dupilumab&event=Example+unclear+event",
+                        },
+                    ],
+                }
+            },
+        }
+        payload = {
+            "totalCount": 1,
+            "studies": [{
+                "protocolSection": {
+                    "identificationModule": {"nctId": "NCT05555555", "briefTitle": "Dupilumab trial"},
+                    "statusModule": {"overallStatus": "RECRUITING"},
+                    "designModule": {"phases": ["PHASE3"]},
+                    "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Sanofi"}},
+                    "conditionsModule": {"conditions": ["Asthma"]},
+                    "armsInterventionsModule": {"interventions": [{"name": "Drug: Dupilumab 300 mg"}]},
+                }
+            }],
+        }
+        opener = lambda req, timeout=0: FakeResp(json.dumps(payload).encode())
+        status, _c, body = gp.handle_query(
+            {"sponsor": "Sanofi", "format": "json"}, "", opener, triage_index=triage_index
+        )
+        self.assertEqual(status, 200)
+        doc = json.loads(body)
+        self.assertEqual(doc["triage_summary"]["total_pairs"], 11457)
+        matches = doc["studies"][0]["faers_triage"]
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["matched_drug"], "dupilumab")
+        self.assertEqual(matches[0]["top_pairs"][0]["triage_label"], "Not on current label (Grok reading)")
+        self.assertEqual(matches[0]["top_pairs"][1]["triage_label"], "unclear")
+
+        status_h, _ch, body_h = gp.handle_query(
+            {"sponsor": "Sanofi", "format": "html"}, "", opener, triage_index=triage_index
+        )
+        html = body_h.decode()
+        self.assertEqual(status_h, 200)
+        self.assertIn("Not on current label (Grok reading)", html)
+        self.assertIn("https://faers.mobi/?drug=dupilumab&amp;event=Example+novel+event", html)
+        self.assertIn("LLM / API access.", html)
+        self.assertIn("AI reading of cached FDA label text", html)
+
+        status_b, _cb, body_b = gp.handle_query(
+            {"sponsor": "Sanofi", "format": "brief"}, "", opener, triage_index=triage_index
+        )
+        brief = body_b.decode()
+        self.assertEqual(status_b, 200)
+        self.assertIn("Grok label reading, grok-4.7-build, run 2026-12-17, 11,457 pairs", brief)
+        self.assertIn("Not on current label (Grok reading)", brief)
 
 
 if __name__ == "__main__":

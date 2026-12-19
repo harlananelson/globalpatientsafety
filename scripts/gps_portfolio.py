@@ -81,6 +81,28 @@ NOVEL_TEXT = (
     "Novel means the event was not matched in the cached FDA label text. "
     "It does not mean a previously unknown risk. ? means no usable cached label."
 )
+TRIAGE_MODEL = "grok-4.7-build"
+TRIAGE_DATE = "2026-12-17"
+TRIAGE_PUBLISHED_COUNTS = (
+    ("unclear", 7233),
+    ("known-on-label", 1992),
+    ("indication-confound", 1165),
+    ("mechanism-or-expected", 407),
+    ("genuine-novel", 384),
+    ("product-quality", 276),
+)
+TRIAGE_SOURCE = f"Grok label reading, {TRIAGE_MODEL}, run {TRIAGE_DATE}, 11,457 pairs"
+TRIAGE_LABEL_SOURCE = (
+    f"FDA label text as cached for the 2026-12-06 export; "
+    f"classified by {TRIAGE_MODEL}, {TRIAGE_DATE}"
+)
+TRIAGE_SOURCE_TYPE = "AI reading of cached FDA label text (not primary FAERS counts)"
+TRIAGE_MEANING = (
+    "AI label reading is separate from the live novel/known/? string-match flag. "
+    "'Not on current label (Grok reading)' (genuine-novel) means not matched on the "
+    "current cached FDA label, not a confirmed signal or proof of causation. "
+    "'unclear' stays unclear (many unclear calls had empty cached label text)."
+)
 COUNT_TEXT = (
     "reports is the distinct FAERS case count when faers.mobi publishes it; "
     "otherwise n is shown, the sum of observed counts over flagged quarters. "
@@ -121,7 +143,34 @@ DRUGSFDA_TTL_S = 24 * 3600
 DRUGSFDA_RETRY_S = 15 * 60
 DRUGSFDA_TIMEOUT_S = 60
 KEEP_FIELDS = ("drug", "reported_drug", "ingredient", "event", "n", "n_unique",
-               "eb05", "trend", "novel")
+               "eb05", "trend", "novel",
+               "triage_class", "triage_confidence", "triage_reason",
+               "triage_model", "triage_date")
+
+
+def triage_display_label(cls: str | None) -> str:
+    if not cls:
+        return ""
+    if cls == "genuine-novel":
+        return "Not on current label (Grok reading)"
+    return str(cls)
+
+
+def faers_pair_link(drug: str, event: str) -> str:
+    return "https://faers.mobi/?" + urllib.parse.urlencode({"drug": drug, "event": event})
+
+
+def triage_summary_dict() -> dict[str, Any]:
+    return {
+        "source": TRIAGE_SOURCE,
+        "label_source": TRIAGE_LABEL_SOURCE,
+        "source_type": TRIAGE_SOURCE_TYPE,
+        "meaning": TRIAGE_MEANING,
+        "model": TRIAGE_MODEL,
+        "run_date": TRIAGE_DATE,
+        "total_pairs": sum(n for _, n in TRIAGE_PUBLISHED_COUNTS),
+        "by_class": {k: v for k, v in TRIAGE_PUBLISHED_COUNTS},
+    }
 
 Opener = Callable[..., Any]
 
@@ -579,6 +628,8 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
         if not event or event in seen:
             continue
         seen.add(event)
+        reported = row.get("reported_drug") or row.get("drug")
+        t_class = row.get("triage_class") or None
         top.append({
             "event": event,
             "n_unique": row.get("n_unique"),
@@ -586,7 +637,14 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
             "eb05": row.get("eb05"),
             "trend": row.get("trend") or None,
             "novel": row.get("novel") or None,
-            "reported_drug": row.get("reported_drug") or row.get("drug"),
+            "reported_drug": reported,
+            "triage_class": t_class,
+            "triage_label": triage_display_label(t_class) or None,
+            "triage_confidence": row.get("triage_confidence"),
+            "triage_reason": row.get("triage_reason") or None,
+            "triage_model": row.get("triage_model") or (TRIAGE_MODEL if t_class else None),
+            "triage_date": row.get("triage_date") or (TRIAGE_DATE if t_class else None),
+            "faers_pair_link": faers_pair_link(str(reported or ""), event) if reported else None,
         })
     def events_where(test: Callable[[dict[str, Any]], bool]) -> int:
         return len({str(r.get("event")) for r in kept if test(r)})
@@ -595,6 +653,11 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
     label_unknown = events_where(lambda r: r.get("novel") not in ("novel", "known"))
     rising = events_where(lambda r: r.get("trend") in ("Accelerating", "Rising", "New"))
     trend_unknown = events_where(lambda r: not r.get("trend"))
+    by_triage: dict[str, int] = {}
+    for sig in top:
+        if sig.get("triage_class"):
+            cls = str(sig["triage_class"])
+            by_triage[cls] = by_triage.get(cls, 0) + 1
     if not n_rows:
         state = "none_isolated"
     elif not kept:
@@ -613,6 +676,8 @@ def summarize_drug(drug: dict[str, Any], rows: list[dict[str, Any]],
         "events_label_unknown": label_unknown,
         "events_rising": rising,
         "events_trend_unknown": trend_unknown,
+        "events_triaged": sum(by_triage.values()),
+        "by_triage_class": by_triage,
         "top_signals": top[:TOP_N],
         "faers_link": FAERS_HUMAN + urllib.parse.quote(link_name),
     }
@@ -882,10 +947,83 @@ class ExportIndex:
         }
 
 
+def build_triage_index(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compact per-drug index of Grok-classified pairs for /pipeline and summaries."""
+    by_class_total: dict[str, int] = {}
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    total_pairs = 0
+    for row in rows:
+        t_class = row.get("triage_class")
+        if not t_class:
+            continue
+        cls = str(t_class)
+        total_pairs += 1
+        by_class_total[cls] = by_class_total.get(cls, 0) + 1
+        drug_raw = str(row.get("reported_drug") or row.get("drug") or "").strip()
+        event = str(row.get("event") or "").strip()
+        if not drug_raw or not event:
+            continue
+        item = {
+            "drug": drug_raw,
+            "event": event,
+            "eb05": row.get("eb05"),
+            "n": row.get("n"),
+            "novel": row.get("novel") or None,
+            "triage_class": cls,
+            "triage_label": triage_display_label(cls),
+            "triage_confidence": row.get("triage_confidence"),
+            "triage_reason": row.get("triage_reason") or None,
+            "triage_model": row.get("triage_model") or TRIAGE_MODEL,
+            "triage_date": row.get("triage_date") or TRIAGE_DATE,
+            "faers_pair_link": faers_pair_link(drug_raw, event),
+        }
+        keys = {drug_raw.casefold()}
+        ing = str(row.get("ingredient") or "").strip().casefold()
+        # Also index single-ingredient substance names when unambiguous.
+        if ing and ";" not in ing and ing != drug_raw.casefold():
+            keys.add(ing)
+        for k in keys:
+            by_key.setdefault(k, []).append(item)
+
+    by_drug: dict[str, Any] = {}
+    for k, items in by_key.items():
+        items.sort(key=lambda r: (-(float(r["eb05"]) if isinstance(r.get("eb05"), (int, float)) else -1.0),
+                                  str(r.get("event") or "")))
+        seen_pairs: set[tuple[str, str]] = set()
+        deduped = []
+        counts: dict[str, int] = {}
+        for item in items:
+            pair = (item["drug"].casefold(), item["event"].casefold())
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            deduped.append(item)
+            cls = item["triage_class"]
+            counts[cls] = counts.get(cls, 0) + 1
+        by_drug[k] = {
+            "total": len(deduped),
+            "by_class": counts,
+            "top_pairs": deduped[:3],
+        }
+    summary = triage_summary_dict()
+    if total_pairs > 0:
+        summary["total_pairs"] = total_pairs
+        summary["by_class"] = {k: by_class_total.get(k, 0) for k, _ in TRIAGE_PUBLISHED_COUNTS}
+        for k, v in by_class_total.items():
+            if k not in summary["by_class"]:
+                summary["by_class"][k] = v
+    return {
+        "updated_at": _now(),
+        "summary": summary,
+        "by_drug": by_drug,
+    }
+
+
 def refresh_export(index: dict[str, Any], cache: SignalCache, sponsor: str = "",
                    opener: Opener | None = None) -> dict[str, Any]:
     """Fill every drug from one export download. A bad export changes nothing."""
     meta, rows = fetch_export(opener)
+    triage_index = build_triage_index(rows)
     if sponsor:
         drugs, _ = match_products(index, sponsor)
     else:
@@ -893,12 +1031,19 @@ def refresh_export(index: dict[str, Any], cache: SignalCache, sponsor: str = "",
     exported = ExportIndex(rows)
     del rows
     stats: dict[str, Any] = {"drugs": len(drugs), "checked": 0, "no_rows": 0, "failed": 0,
-                             "through": meta.get("through")}
+                             "through": meta.get("through"),
+                             "triage_pairs": triage_index["summary"]["total_pairs"]}
     for drug in drugs:
         entry = exported.entry(drug, meta)
         stats["no_rows"] += not entry["rows"]
         cache.put(entry)
         stats["checked"] += 1
+    if not sponsor:
+        triage_path = os.path.join(os.path.dirname(os.path.abspath(cache.directory)), "triage_index.json")
+        try:
+            _write_json(triage_path, triage_index)
+        except OSError:
+            pass
     return stats
 
 
@@ -958,6 +1103,7 @@ def build_doc(sponsor: str, limit: int, offset: int, index: dict[str, Any],
         "faers_rows_per_query": FAERS_ROWS,
         "scope": SCOPE_TEXT,
         "novel_meaning": NOVEL_TEXT,
+        "triage_summary": triage_summary_dict(),
         "count_meaning": COUNT_TEXT,
         "drugs": page,
         "disclaimer": DISCLAIMER,
@@ -1017,6 +1163,19 @@ def html_document(title: str, body: str, notice: str = "") -> str:
     td ul {{ margin: 0; padding-left: 1.1rem; }}
     .muted {{ color: #475569; }}
     .notice {{ background: #fff7ed; border: 1px solid #9a3412; padding: .75rem 1rem; }}
+    .triage-badge {{ display: inline-block; font-size: .85em; font-weight: 600; padding: .1rem .4rem; border-radius: 3px; border: 1px solid currentColor; margin-left: .25rem; }}
+    .triage-genuine-novel {{ background: #fef2f2; color: #7f1d1d; }}
+    .triage-known-on-label {{ background: #ecfdf5; color: #064e3b; }}
+    .triage-indication-confound {{ background: #eff6ff; color: #1e3a8a; }}
+    .triage-mechanism-or-expected {{ background: #f5f3ff; color: #4c1d95; }}
+    .triage-product-quality {{ background: #fff7ed; color: #7c2d12; }}
+    .triage-unclear {{ background: #f1f5f9; color: #334155; }}
+    .triage-detail {{ margin: .25rem 0 .4rem; font-size: .9em; }}
+    .triage-detail summary {{ cursor: pointer; color: #0b4f6a; font-weight: 500; }}
+    .triage-detail p {{ margin: .25rem 0 0; color: #1a2332; }}
+    .triage-summary {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 4px; padding: .75rem 1rem; margin: 1rem 0; }}
+    .triage-summary h2 {{ font-size: 1rem; margin: 0 0 .4rem; }}
+    .triage-summary table {{ margin-top: .5rem; width: auto; }}
     footer {{ color: #334155; padding: 1rem 1.25rem 2rem; }}
     footer a {{ color: #0b4f6a; }}
     :focus-visible {{ outline: 3px solid #0b4f6a; outline-offset: 2px; }}
@@ -1074,6 +1233,62 @@ def _page_href(sponsor: str, offset: int, limit: int) -> str:
     return PATH + "?" + urllib.parse.urlencode(query)
 
 
+def _triage_badge_class(cls: str) -> str:
+    safe = re.sub(r"[^a-z0-9-]+", "-", cls.casefold()).strip("-")
+    return f"triage-badge triage-{safe}" if safe else "triage-badge"
+
+
+def triage_summary_html(summary: dict[str, Any] | None = None) -> str:
+    info = summary or triage_summary_dict()
+    rows = "".join(
+        f"<tr><td>{_esc(triage_display_label(cls) if cls == 'genuine-novel' else cls)}</td>"
+        f"<td>{_esc(cls)}</td><td>{count:,}</td></tr>"
+        for cls, count in info["by_class"].items()
+    )
+    return f"""
+<section class="triage-summary" aria-label="Grok label reading summary">
+  <h2>{_esc(info['source'])}</h2>
+  <p><strong>Source type:</strong> {_esc(info['source_type'])}. {_esc(info['label_source'])}.</p>
+  <p>{_esc(info['meaning'])}</p>
+  <details>
+    <summary>Class counts across {info['total_pairs']:,} classified pairs</summary>
+    <table>
+      <caption>Grok label reading counts ({_esc(info['model'])}, {_esc(info['run_date'])})</caption>
+      <thead>
+        <tr><th scope="col">Display label</th><th scope="col">Class</th><th scope="col">Pairs</th></tr>
+      </thead>
+      <tbody>{rows}</tbody>
+    </table>
+  </details>
+</section>
+"""
+
+
+def _signal_triage_html(sig: dict[str, Any]) -> str:
+    cls = sig.get("triage_class")
+    if not cls:
+        return ""
+    label = triage_display_label(cls)
+    badge = f'<span class="{_esc(_triage_badge_class(cls))}">{_esc(label)}</span>'
+    pair_link = sig.get("faers_pair_link")
+    link_html = (
+        f' <a href="{_esc(pair_link)}">faers.mobi pair</a>'
+        if pair_link else ""
+    )
+    reason = sig.get("triage_reason")
+    model = sig.get("triage_model") or TRIAGE_MODEL
+    run_date = sig.get("triage_date") or TRIAGE_DATE
+    detail_html = ""
+    if reason:
+        detail_html = (
+            f'<details class="triage-detail">'
+            f'<summary>Grok reason ({_esc(model)}, {_esc(run_date)})</summary>'
+            f'<p>{_esc(reason)} <span class="muted">({_esc(TRIAGE_SOURCE_TYPE)})</span></p>'
+            f'</details>'
+        )
+    return f" {badge}{link_html}{detail_html}"
+
+
 def results_html(doc: dict[str, Any], index: dict[str, Any]) -> str:
     sponsor = doc["sponsor_query"]
     if doc["n_drugs"] == 0:
@@ -1102,7 +1317,8 @@ def results_html(doc: dict[str, Any], index: dict[str, Any]) -> str:
                     f"<li>{_esc(sig['event'])} — EB05 {_esc(_num(sig['eb05']))}, "
                     f"{_esc(_count_text(sig))}, {_esc(sig['trend'] or 'trend —')}, "
                     f"{_esc(sig['novel'] or 'label —')}"
-                    f' <span class="muted">(reported as {_esc(sig["reported_drug"])})</span></li>'
+                    f' <span class="muted">(reported as {_esc(sig["reported_drug"])})</span>'
+                    f"{_signal_triage_html(sig)}</li>"
                 )
             signals_html = "<ul>" + "".join(items) + "</ul>"
         else:
@@ -1134,6 +1350,7 @@ one row per active ingredient (or combination). On this page: {_esc(states)}.</p
 <p>Signals: up to {TOP_N} events per drug, highest EB05 first, from the top {FAERS_ROWS} faers.mobi pairs
 for the ingredient with n of at least {MIN_N}, with indication, low-information and medication-error events hidden.
 {_esc(COUNT_TEXT)} {_esc(NOVEL_TEXT)}</p>
+{triage_summary_html(doc.get("triage_summary"))}
 <div class="table-wrap">
 <table>
   <caption>FAERS signals for current {_esc(sponsor)} products</caption>
@@ -1164,6 +1381,7 @@ def brief_text(doc: dict[str, Any]) -> str:
         DISCLAIMER,
         SCOPE_TEXT,
         NOVEL_TEXT,
+        f"{TRIAGE_SOURCE}. {TRIAGE_LABEL_SOURCE}. {TRIAGE_SOURCE_TYPE}. {TRIAGE_MEANING}",
         COUNT_TEXT,
         "",
         f"Retrieved: {doc['retrieved_at']}",
@@ -1182,9 +1400,17 @@ def brief_text(doc: dict[str, Any]) -> str:
                      f"{', '.join(drug['applications'])} — checked {drug.get('checked_at') or 'never'}")
         if drug["state"] == "signals":
             for sig in drug["top_signals"]:
+                triage_bit = ""
+                if sig.get("triage_class"):
+                    t_label = triage_display_label(sig["triage_class"])
+                    t_model = sig.get("triage_model") or TRIAGE_MODEL
+                    t_date = sig.get("triage_date") or TRIAGE_DATE
+                    t_reason = f" — {sig['triage_reason']}" if sig.get("triage_reason") else ""
+                    t_link = f" ({sig['faers_pair_link']})" if sig.get("faers_pair_link") else ""
+                    triage_bit = f" [Grok label reading, {t_model}, {t_date}: {t_label}{t_reason}]{t_link}"
                 lines.append(f"  - {sig['event']}: EB05 {_num(sig['eb05'])}, {_count_text(sig)}, "
                              f"{sig['trend'] or 'trend —'}, {sig['novel'] or 'label —'} "
-                             f"(reported as {sig['reported_drug']})")
+                             f"(reported as {sig['reported_drug']}){triage_bit}")
         else:
             lines.append("  " + STATE_TEXT[drug["state"]])
         lines.append("  " + drug["faers_link"])
@@ -1232,6 +1458,7 @@ def handle_query(query: dict[str, str], accept: str, store: DrugsFdaStore,
             "For what the company is still testing, use "
             '<a href="/pipeline">Pipeline analysis</a>.</p>'
             f"<p>{_esc(SCOPE_TEXT)}</p><p>{_esc(DISCLAIMER)}</p>"
+            f"{triage_summary_html()}"
         ))
         return 200, "text/html; charset=utf-8", page.encode("utf-8")
     doc = build_doc(sponsor, checked["limit"], checked["offset"], index, cache)
