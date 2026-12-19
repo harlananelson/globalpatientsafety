@@ -444,5 +444,85 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(spec["get"]["operationId"], "getPortfolioSafety")
 
 
+class TriageLabelTests(unittest.TestCase):
+    def test_triage_preserves_novel_flag_and_renders_wording(self):
+        rows = [
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Rash pruritic", n=120, eb05=6.9, trend="Rising", novel="novel",
+                 triage_class="known-on-label", triage_confidence=0.74,
+                 triage_reason="Rash pruritic is a form of the labeled rash.",
+                 triage_model="grok-4.7-build", triage_date="2026-12-17"),
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Rare novel event", n=40, eb05=12.0, trend="New", novel="novel",
+                 triage_class="genuine-novel", triage_confidence=0.61,
+                 triage_reason="Not mentioned in cached label sections.",
+                 triage_model="grok-4.7-build", triage_date="2026-12-17"),
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Empty label event", n=30, eb05=8.0, trend="Rising", novel="?",
+                 triage_class="unclear", triage_confidence=0.5,
+                 triage_reason="Cached label paste was empty.",
+                 triage_model="grok-4.7-build", triage_date="2026-12-17"),
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Nausea", n=200, eb05=5.5, trend="Stable", novel="known"),
+        ]
+        index = gp.build_index({
+            "meta": {"last_updated": "2026-12-18"},
+            "results": [{
+                "application_number": "BLA761183",
+                "sponsor_name": "PROVENZIONE BIO / SANOFI",
+                "products": [{
+                    "brand_name": "TZIELD",
+                    "marketing_status": "Prescription",
+                    "active_ingredients": [{"name": "TEPLIZUMAB-MZWV"}],
+                }],
+            }],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = gp.SignalCache(os.path.join(tmp, "signals"))
+            drug = gp.group_products(index["applications"])[0]
+            cache.put({"key": drug["key"], "ok": True, "checked_at": "2026-12-19T00:00:00Z",
+                       "checked_ts": 1.0, "query": "tzield", "rows": rows})
+            doc = gp.build_doc("SANOFI", 20, 0, index, cache)
+            self.assertEqual(doc["triage_summary"]["total_pairs"], 11457)
+            self.assertIn("grok-4.7-build", doc["triage_summary"]["source"])
+            sigs = {s["event"]: s for s in doc["drugs"][0]["top_signals"]}
+            # Live novel flag unchanged even when Grok says known-on-label
+            self.assertEqual(sigs["Rash pruritic"]["novel"], "novel")
+            self.assertEqual(sigs["Rash pruritic"]["triage_class"], "known-on-label")
+            self.assertEqual(sigs["Rare novel event"]["triage_label"], "Not on current label (Grok reading)")
+            self.assertEqual(sigs["Empty label event"]["triage_class"], "unclear")
+            self.assertEqual(sigs["Empty label event"]["triage_label"], "unclear")
+            self.assertIsNone(sigs["Nausea"]["triage_class"])
+            self.assertIn("https://faers.mobi/?drug=tzield&event=Rash+pruritic",
+                          sigs["Rash pruritic"]["faers_pair_link"])
+
+            html = gp.results_html(doc, index)
+            self.assertIn("Grok label reading, grok-4.7-build, run 2026-12-17, 11,457 pairs", html)
+            self.assertIn("Not on current label (Grok reading)", html)
+            self.assertIn("triage-unclear", html)
+            self.assertIn("triage-known-on-label", html)
+            self.assertIn("LLM / API access.", html)
+            self.assertIn("Rash pruritic is a form of the labeled rash.", html)
+
+            brief = gp.brief_text(doc)
+            self.assertIn("Not on current label (Grok reading)", brief)
+            self.assertIn("Grok label reading, grok-4.7-build, run 2026-12-17, 11,457 pairs", brief)
+
+    def test_build_triage_index_groups_by_drug_and_ingredient(self):
+        rows = [
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Rash pruritic", n=120, eb05=6.9, novel="novel",
+                 triage_class="known-on-label", triage_reason="Labeled rash.",
+                 triage_model="grok-4.7-build", triage_date="2026-12-17"),
+            dict(SIG, drug="tzield", reported_drug="tzield", ingredient="teplizumab",
+                 event="Nausea", n=200, eb05=5.5, novel="known"),
+        ]
+        idx = gp.build_triage_index(rows)
+        self.assertEqual(idx["summary"]["total_pairs"], 1)
+        self.assertIn("tzield", idx["by_drug"])
+        self.assertIn("teplizumab", idx["by_drug"])
+        self.assertEqual(idx["by_drug"]["teplizumab"]["top_pairs"][0]["triage_class"], "known-on-label")
+
+
 if __name__ == "__main__":
     unittest.main()
