@@ -380,6 +380,121 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Grok label reading, grok-4.7-build, run 2026-12-17, 11,457 pairs", brief)
         self.assertIn("Not on current label (Grok reading)", brief)
 
+    def test_full_set_counts_across_pages_and_stable_n_studies(self):
+        # Page 1 has 1 study (PHASE2, RECRUITING) + nextPageToken "p2";
+        # Page 2 has 2 studies (PHASE3+PHASE4, ACTIVE_NOT_RECRUITING; NA, RECRUITING) and no totalCount.
+        def mk(nct, status, phases):
+            return {
+                "protocolSection": {
+                    "identificationModule": {"nctId": nct, "briefTitle": f"Trial {nct}"},
+                    "statusModule": {"overallStatus": status},
+                    "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Sanofi"}},
+                    "designModule": {"phases": phases},
+                }
+            }
+        all_studies = [
+            mk("NCT10000001", "RECRUITING", ["PHASE2"]),
+            mk("NCT10000002", "ACTIVE_NOT_RECRUITING", ["PHASE3", "PHASE4"]),
+            mk("NCT10000003", "RECRUITING", []),
+        ]
+
+        def opener(req, timeout=0):
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(req.full_url).query)
+            psize = int(qs.get("pageSize", ["50"])[0])
+            tok = qs.get("pageToken", [""])[0]
+            if psize >= 1000:
+                if not tok:
+                    return FakeResp(json.dumps({"totalCount": 3, "nextPageToken": "c2", "studies": all_studies[:2]}).encode())
+                return FakeResp(json.dumps({"studies": all_studies[2:]}).encode())
+            if not tok:
+                return FakeResp(json.dumps({"totalCount": 3, "nextPageToken": "p2", "studies": all_studies[:1]}).encode())
+            return FakeResp(json.dumps({"studies": all_studies[1:]}).encode())
+
+        s1, _c1, b1 = gp.handle_query({"sponsor": "Sanofi", "limit": "1", "format": "json"}, "", opener, triage_index={})
+        s2, _c2, b2 = gp.handle_query({"sponsor": "Sanofi", "limit": "1", "pageToken": "p2", "format": "json"}, "", opener, triage_index={})
+        self.assertEqual(s1, 200)
+        self.assertEqual(s2, 200)
+        d1, d2 = json.loads(b1), json.loads(b2)
+        self.assertEqual(d1["counts_of"], "matching")
+        self.assertEqual(d2["counts_of"], "matching")
+        self.assertEqual(d1["n_studies"], 3)
+        self.assertEqual(d2["n_studies"], 3)
+        self.assertEqual(d1["by_status"], {"RECRUITING": 2, "ACTIVE_NOT_RECRUITING": 1})
+        self.assertEqual(d2["by_status"], d1["by_status"])
+        self.assertEqual(sum(d1["by_status"].values()), d1["n_studies"])
+        self.assertEqual(d1["by_phase"], {"PHASE2": 1, "PHASE3": 1, "PHASE4": 1, "NA": 1})
+        self.assertEqual(d2["by_phase"], d1["by_phase"])
+        self.assertEqual(d1["page_by_status"], {"RECRUITING": 1})
+
+    def test_drug_search_standalone_alias_and_combined(self):
+        seen = []
+        payload = {
+            "totalCount": 1,
+            "studies": [{
+                "protocolSection": {
+                    "identificationModule": {"nctId": "NCT20000001", "briefTitle": "Isatuximab study"},
+                    "statusModule": {"overallStatus": "RECRUITING"},
+                    "sponsorCollaboratorsModule": {"leadSponsor": {"name": "Sanofi"}},
+                    "designModule": {"phases": ["PHASE3"]},
+                    "armsInterventionsModule": {"interventions": [{"name": "Isatuximab"}]},
+                }
+            }],
+        }
+
+        def opener(req, timeout=0):
+            seen.append(req.full_url)
+            return FakeResp(json.dumps(payload).encode())
+
+        s_drug, _c, b_drug = gp.handle_query({"drug": "isatuximab", "format": "json"}, "", opener, triage_index={})
+        self.assertEqual(s_drug, 200)
+        self.assertIn("query.intr=isatuximab", seen[-1])
+        self.assertNotIn("AREA%5BLeadSponsorName%5D", seen[-1])
+        self.assertNotIn("query.spons", seen[-1])
+        d_drug = json.loads(b_drug)
+        self.assertEqual(d_drug["drug_query"], "isatuximab")
+        self.assertEqual(d_drug["sponsor_query"], "")
+        self.assertIsNone(d_drug["role_filter"])
+        self.assertIsNone(d_drug["studies"][0]["role"])
+
+        s_alias, _c, b_alias = gp.handle_query({"intervention": "isatuximab", "format": "json"}, "", opener, triage_index={})
+        self.assertEqual(s_alias, 200)
+        self.assertEqual(json.loads(b_alias)["drug_query"], "isatuximab")
+
+        s_both, _c, b_both = gp.handle_query(
+            {"sponsor": "Sanofi", "drug": "isatuximab", "phase": "PHASE3", "format": "json"}, "", opener, triage_index={}
+        )
+        self.assertEqual(s_both, 200)
+        self.assertIn("query.intr=isatuximab", seen[-1])
+        self.assertIn("AREA%5BLeadSponsorName%5D", seen[-1])
+        self.assertIn("AREA%5BPhase%5DPHASE3", seen[-1])
+        self.assertEqual(json.loads(b_both)["studies"][0]["role"], "lead")
+
+        # HTML drug search + setup link in AI block
+        s_h, _ch, b_h = gp.handle_query({"drug": "isatuximab"}, "text/html", opener, triage_index={})
+        self.assertEqual(s_h, 200)
+        html = b_h.decode()
+        self.assertIn('for="drug"', html)
+        self.assertIn('value="isatuximab"', html)
+        self.assertIn('href="/setup"', html)
+        self.assertIn("all 1 matching studies", html)
+        self.assertNotIn("for the studies shown", html)
+
+        # Empty submit on HTML announces error with role="alert"
+        s_e, _ce, b_e = gp.handle_query({"sponsor": "", "drug": ""}, "text/html", opener, triage_index={})
+        self.assertEqual(s_e, 200)
+        self.assertIn('role="alert"', b_e.decode())
+
+        # Brief no longer says studies shown
+        s_b, _cb, b_b = gp.handle_query({"drug": "isatuximab", "format": "brief"}, "", opener, triage_index={})
+        self.assertEqual(s_b, 200)
+        self.assertNotIn("studies shown", b_b.decode())
+        self.assertIn("all 1 matching studies", b_b.decode())
+
+        # OpenAPI includes drug parameter and makes sponsor optional
+        params = {p["name"]: p for p in gp.openapi_spec()["paths"]["/pipeline"]["get"]["parameters"]}
+        self.assertIn("drug", params)
+        self.assertFalse(params["sponsor"]["required"])
+
 
 if __name__ == "__main__":
     unittest.main()

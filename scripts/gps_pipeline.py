@@ -128,12 +128,16 @@ SPONSORS = (
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+COUNT_PAGE_SIZE = 1000
+MAX_COUNT_PAGES = 25
 TIMEOUT_S = 20
 CACHE_TTL_S = 600
 
 Opener = Callable[..., Any]
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _cache_lock = threading.Lock()
+_counts_cache: dict[tuple[str, str, str, str, str], tuple[float, dict[str, Any]]] = {}
+_counts_lock = threading.Lock()
 _triage_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _triage_lock = threading.Lock()
 
@@ -283,7 +287,9 @@ def _name_has(name: str, query: str) -> bool:
     return bool(folded) and folded in name.casefold()
 
 
-def _study_role(lead: str, collaborators: list[str], query: str) -> str:
+def _study_role(lead: str, collaborators: list[str], query: str) -> str | None:
+    if not query:
+        return None
     if _name_has(lead, query):
         return "lead"
     if any(_name_has(name, query) for name in collaborators):
@@ -340,7 +346,7 @@ def _sort_key(study: dict[str, Any]) -> tuple:
 
 
 def shape_payload(payload: dict[str, Any], sponsor_query: str, retrieved_at: str,
-                   role_filter: str = "lead") -> dict[str, Any]:
+                   role_filter: str | None = "lead", drug_query: str = "") -> dict[str, Any]:
     studies = []
     for raw in payload.get("studies") or []:
         if not isinstance(raw, dict):
@@ -348,15 +354,19 @@ def shape_payload(payload: dict[str, Any], sponsor_query: str, retrieved_at: str
         study = shape_study(raw, sponsor_query)
         if study is not None:
             studies.append(study)
-    # n_studies stays the registry totalCount. The request has to ask
-    # ClinicalTrials.gov for this role, or that total still counts the
-    # other role.
-    if role_filter == "any":
+    # n_studies stays the registry totalCount unless full-set counts override it.
+    if not sponsor_query:
+        for study in studies:
+            study["role"] = None
+        effective_role = None
+    elif role_filter == "any":
         for study in studies:
             if study["role"] not in ("lead", "collaborator"):
                 study["role"] = "collaborator"
+        effective_role = "any"
     else:
         studies = [study for study in studies if study["role"] == role_filter]
+        effective_role = role_filter
     studies.sort(key=_sort_key)
     by_phase: Counter[str] = Counter()
     by_status: Counter[str] = Counter()
@@ -368,7 +378,7 @@ def shape_payload(payload: dict[str, Any], sponsor_query: str, retrieved_at: str
         for label in labels:
             by_phase[label] += 1
     matched = [name for name, _n in sponsors.most_common() if name]
-    exact = [name for name in matched if name.casefold() == sponsor_query.casefold()]
+    exact = [name for name in matched if sponsor_query and name.casefold() == sponsor_query.casefold()]
     total = payload.get("totalCount")
     try:
         n_studies = int(total) if total is not None else len(studies)
@@ -376,8 +386,9 @@ def shape_payload(payload: dict[str, Any], sponsor_query: str, retrieved_at: str
         n_studies = len(studies)
     return {
         "sponsor_query": sponsor_query,
-        "role_filter": role_filter,
-        "sponsor_matched": (exact or matched or [None])[0],
+        "drug_query": drug_query or None,
+        "role_filter": effective_role,
+        "sponsor_matched": (exact or matched or [None])[0] if sponsor_query else None,
         "matched_sponsors": matched,
         "retrieved_at": retrieved_at,
         "source": SOURCE,
@@ -411,27 +422,34 @@ def _essie_phrase(text: str) -> str:
 
 
 def ct_request_url(sponsor: str, status: str, phase: str, limit: int,
-                   page_token: str, role: str = "lead") -> str:
+                   page_token: str, role: str = "lead", drug: str = "",
+                   fields: tuple[str, ...] | None = None) -> str:
     # query.spons matches lead, collaborator, and organization name.
     # The default asks only LeadSponsorName, so totalCount matches the rows.
     # A quoted phrase still matches a family name that contains it
     # ("Sanofi" matches "Sanofi Pasteur, a Sanofi Company").
+    # drug uses query.intr so ClinicalTrials.gov registry synonyms and brand
+    # names match (for example sarclisa -> isatuximab).
+    field_list = fields or (
+        "NCTId", "BriefTitle", "OverallStatus", "Phase",
+        "LeadSponsorName", "CollaboratorName", "Condition", "InterventionName",
+    )
     query = {
         "pageSize": str(limit),
         "countTotal": "true",
-        "fields": ",".join((
-            "NCTId", "BriefTitle", "OverallStatus", "Phase",
-            "LeadSponsorName", "CollaboratorName", "Condition", "InterventionName",
-        )),
+        "fields": ",".join(field_list),
     }
-    phrase = _essie_phrase(sponsor)
     advanced = []
-    if role == "lead":
-        advanced.append(f"AREA[LeadSponsorName]{phrase}")
-    elif role == "collaborator":
-        advanced.append(f"AREA[CollaboratorName]{phrase}")
-    else:
-        query["query.spons"] = sponsor
+    if sponsor:
+        phrase = _essie_phrase(sponsor)
+        if role == "lead":
+            advanced.append(f"AREA[LeadSponsorName]{phrase}")
+        elif role == "collaborator":
+            advanced.append(f"AREA[CollaboratorName]{phrase}")
+        else:
+            query["query.spons"] = sponsor
+    if drug:
+        query["query.intr"] = drug
     if status:
         query["filter.overallStatus"] = status
     if phase:
@@ -443,16 +461,13 @@ def ct_request_url(sponsor: str, status: str, phase: str, limit: int,
     return CT_URL + "?" + urllib.parse.urlencode(query)
 
 
-def fetch_payload(sponsor: str, status: str, phase: str, limit: int,
-                  page_token: str, opener: Opener | None = None,
-                  role: str = "lead") -> dict[str, Any]:
-    url = ct_request_url(sponsor, status, phase, limit, page_token, role)
-    key = url
+def _fetch_url(url: str, opener: Opener | None = None) -> dict[str, Any]:
     now = time.time()
-    with _cache_lock:
-        hit = _cache.get(key)
-        if hit and now - hit[0] < CACHE_TTL_S:
-            return hit[1]
+    if opener is None:
+        with _cache_lock:
+            hit = _cache.get(url)
+            if hit and now - hit[0] < CACHE_TTL_S:
+                return hit[1]
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
     open_ = opener or urllib.request.urlopen
     try:
@@ -475,14 +490,81 @@ def fetch_payload(sponsor: str, status: str, phase: str, limit: int,
         raise UpstreamError(502, "ClinicalTrials.gov returned a response that was not JSON") from exc
     if not isinstance(payload, dict):
         raise UpstreamError(502, "ClinicalTrials.gov returned an unexpected response")
-    with _cache_lock:
-        _cache[key] = (time.time(), payload)
+    if opener is None:
+        with _cache_lock:
+            _cache[url] = (time.time(), payload)
     return payload
+
+
+def fetch_payload(sponsor: str, status: str, phase: str, limit: int,
+                  page_token: str, opener: Opener | None = None,
+                  role: str = "lead", drug: str = "") -> dict[str, Any]:
+    url = ct_request_url(sponsor, status, phase, limit, page_token, role, drug=drug)
+    return _fetch_url(url, opener=opener)
+
+
+def fetch_full_counts(sponsor: str, drug: str, status: str, phase: str,
+                      role: str, opener: Opener | None = None) -> dict[str, Any]:
+    """Walk all matching ClinicalTrials.gov pages (minimal fields, 1000/page)
+    to compute full-set n_studies, by_phase, and by_status. Cached for CACHE_TTL_S.
+    """
+    cache_key = (sponsor.casefold(), drug.casefold(), status, phase, role if sponsor else "")
+    now = time.time()
+    if opener is None:
+        with _counts_lock:
+            hit = _counts_cache.get(cache_key)
+            if hit and now - hit[0] < CACHE_TTL_S:
+                return hit[1]
+    count_fields = ("NCTId", "OverallStatus", "Phase", "LeadSponsorName", "CollaboratorName")
+    by_phase: Counter[str] = Counter()
+    by_status: Counter[str] = Counter()
+    seen_ncts: set[str] = set()
+    seen_tokens: set[str] = set()
+    token = ""
+    for _ in range(MAX_COUNT_PAGES):
+        url = ct_request_url(
+            sponsor, status, phase, COUNT_PAGE_SIZE, token,
+            role=role, drug=drug, fields=count_fields,
+        )
+        payload = _fetch_url(url, opener=opener)
+        for raw in payload.get("studies") or []:
+            if not isinstance(raw, dict):
+                continue
+            study = shape_study(raw, sponsor)
+            if study is None:
+                continue
+            if sponsor and role != "any" and study["role"] != role:
+                continue
+            nct = study["nct_id"]
+            if nct in seen_ncts:
+                continue
+            seen_ncts.add(nct)
+            by_status[study["status"] or "UNKNOWN"] += 1
+            for label in (study["phases"] or ["NA"]):
+                by_phase[label] += 1
+        next_tok = str(payload.get("nextPageToken") or "").strip()
+        if not next_tok or next_tok in seen_tokens:
+            break
+        seen_tokens.add(next_tok)
+        token = next_tok
+    result = {
+        "n_studies": len(seen_ncts),
+        "by_phase": dict(by_phase),
+        "by_status": dict(by_status),
+    }
+    if opener is None:
+        with _counts_lock:
+            _counts_cache[cache_key] = (time.time(), result)
+    return result
 
 
 def validate(args: dict[str, str]) -> dict[str, Any] | UpstreamError | dict[str, Any]:
     """Return a query dict, or an error dict with status 400."""
     sponsor = re.sub(r"\s+", " ", (args.get("sponsor") or "").strip())
+    raw_drug = args.get("drug")
+    if not (raw_drug or "").strip():
+        raw_drug = args.get("intervention")
+    drug = re.sub(r"\s+", " ", (raw_drug or "").strip())
     status = (args.get("status") or "").strip().upper()
     phase = (args.get("phase") or "").strip().upper()
     # ALL is an explicit "do not filter". Empty means the ongoing default.
@@ -513,14 +595,20 @@ def validate(args: dict[str, str]) -> dict[str, Any] | UpstreamError | dict[str,
                     "allowed": [f"1..{MAX_LIMIT}"]}
     if len(sponsor) > 200:
         return {"status": 400, "error": "sponsor is too long"}
+    if len(drug) > 200:
+        return {"status": 400, "error": "drug is too long"}
+    submitted_empty = (not sponsor and not drug and
+                       any(k in args for k in ("sponsor", "drug", "intervention")))
     return {
         "sponsor": sponsor,
+        "drug": drug,
         "status": status,
         "phase": phase,
         "limit": limit,
         "page_token": token,
         "format": fmt,
         "role": role,
+        "submitted_empty": submitted_empty,
     }
 
 
@@ -619,6 +707,7 @@ def html_document(title: str, body: str, notice: str = "") -> str:
 </nav>
 <div class="llm-access">
   <strong>LLM / API access.</strong>
+  <a href="/setup">Set it up</a> ·
   <a href="/api">API</a> ·
   <a href="/llms.txt">llms.txt</a> ·
   <a href="/mcp.md">MCP</a> ·
@@ -651,15 +740,20 @@ def _role_options(selected: str) -> str:
 
 
 def form_html(sponsor: str = "", status: str = "", phase: str = "",
-              role: str = "lead") -> str:
+              role: str = "lead", drug: str = "", error_msg: str = "") -> str:
+    err_html = f'<p class="notice" id="form-error" role="alert">{_esc(error_msg)}</p>' if error_msg else ""
+    described = ' aria-describedby="form-error"' if error_msg else ""
     return f"""
+{err_html}
 <form method="get" action="/pipeline">
   <label for="sponsor">Company or sponsor</label>
-  <input id="sponsor" name="sponsor" list="sponsor-list" value="{_esc(sponsor)}" autocomplete="off" required>
+  <input id="sponsor" name="sponsor" list="sponsor-list" value="{_esc(sponsor)}" autocomplete="off"{described}>
   <datalist id="sponsor-list">
     {_datalist()}
   </datalist>
-  <label for="role">Sponsor role</label>
+  <label for="drug">Drug or intervention</label>
+  <input id="drug" name="drug" value="{_esc(drug)}" autocomplete="off" placeholder="e.g. isatuximab or daratumumab"{described}>
+  <label for="role">Sponsor role (used when sponsor is given)</label>
   <select id="role" name="role">
     {_role_options(role)}
   </select>
@@ -745,37 +839,50 @@ def _suggest_href(name: str, role: str) -> str:
     return "/pipeline?" + urllib.parse.urlencode(query)
 
 
+def _query_label(sponsor: str, drug: str) -> str:
+    if sponsor and drug:
+        return f"{sponsor} — {drug}"
+    return sponsor or drug
+
+
 def results_html(doc: dict[str, Any], status: str, phase: str) -> str:
-    sponsor = doc["sponsor_query"]
-    role = doc.get("role_filter") or "lead"
+    sponsor = doc.get("sponsor_query") or ""
+    drug = doc.get("drug_query") or ""
+    role = doc.get("role_filter") or ("lead" if sponsor else None)
+    q_label = _query_label(sponsor, drug)
     if doc["n_studies"] == 0:
-        hints = suggestions_for(sponsor)
         hint_html = ""
-        if hints:
-            links = ", ".join(
-                f'<a href="{_esc(_suggest_href(name, role))}">{_esc(name)}</a>'
-                for name in hints
-            )
-            hint_html = f"<p>Did you mean {links}?</p>"
-        where = {
-            "lead": " as lead sponsor",
-            "collaborator": " as a collaborator",
-            "any": " as lead or collaborator",
-        }[role]
-        body = form_html(sponsor, status, phase, role) + (
-            f"<p>No studies found for {_esc(sponsor)}{where}.</p>{hint_html}"
-            "<p>The name has to match the sponsor string ClinicalTrials.gov stores. "
-            "Nothing was filled in from another company.</p>"
-            f"<p>{_esc(ROLE_TEXT[role])}</p>"
+        if sponsor:
+            hints = suggestions_for(sponsor)
+            if hints:
+                links = ", ".join(
+                    f'<a href="{_esc(_suggest_href(name, role or "lead"))}">{_esc(name)}</a>'
+                    for name in hints
+                )
+                hint_html = f"<p>Did you mean {links}?</p>"
+        where = ""
+        if sponsor:
+            where = {
+                "lead": " as lead sponsor",
+                "collaborator": " as a collaborator",
+                "any": " as lead or collaborator",
+            }[role or "lead"]
+        role_p = f"<p>{_esc(ROLE_TEXT[role])}</p>" if role else ""
+        body = form_html(sponsor, status, phase, role or "lead", drug=drug) + (
+            f"<p>No studies found for {_esc(q_label)}{where}.</p>{hint_html}"
+            "<p>Names are searched against ClinicalTrials.gov directly. "
+            "Nothing was filled in from another company or drug.</p>"
+            f"{role_p}"
         )
-        return html_document(f"No studies found for {sponsor}", body)
-    matched = ", ".join(doc["matched_sponsors"]) or doc["sponsor_query"]
+        return html_document(f"No studies found for {q_label}", body)
+    matched = ", ".join(doc["matched_sponsors"]) or sponsor
     rows = []
     for study in doc["studies"]:
         phases = ", ".join(study["phases"]) or "NA"
         cond = ", ".join(study["conditions"])
         drugs = ", ".join(study["interventions"])
         triage_cell = _study_triage_html(study.get("faers_triage") or [])
+        role_text = study["role"] if study["role"] else "—"
         rows.append(
             "<tr>"
             f'<td><a href="{_esc(study["url"])}">{_esc(study["nct_id"])}</a></td>'
@@ -785,21 +892,33 @@ def results_html(doc: dict[str, Any], status: str, phase: str) -> str:
             f'<td>{_esc(cond)}</td>'
             f'<td>{_esc(drugs)}</td>'
             f'<td>{triage_cell}</td>'
-            f'<td>{_esc(study["role"])}</td>'
+            f'<td>{_esc(role_text)}</td>'
             "</tr>"
         )
     phase_bits = ", ".join(f"{k} {v}" for k, v in sorted(doc["by_phase"].items())) or "none"
     status_bits = ", ".join(f"{k} {v}" for k, v in sorted(doc["by_status"].items())) or "none"
-    body = form_html(sponsor, status, phase, role) + f"""
-<p>{_esc(ROLE_TEXT[role])}</p>
-<p>Matched sponsor(s): {_esc(matched)}. Data pulled {_esc(doc["retrieved_at"])}.
-Showing {doc["n_returned"]} of {doc["n_studies"]} matching studies.
-{"Ongoing studies only. Choose Any status to include completed and stopped trials." if doc.get("status_default") else "Phase and status counts below are for the studies shown."}</p>
-<p>By phase (shown): {_esc(phase_bits)}</p>
-<p>By status (shown): {_esc(status_bits)}</p>
+    role_line = (
+        f"<p>{_esc(ROLE_TEXT[role])}</p>"
+        if role
+        else "<p>Drug-only search across all sponsors (ClinicalTrials.gov intervention search, including registry synonyms and brand names).</p>"
+    )
+    meta_bits = []
+    if sponsor:
+        meta_bits.append(f"Matched sponsor(s): {_esc(matched)}.")
+    if drug:
+        meta_bits.append(f"Drug / intervention query: {_esc(drug)}.")
+    meta_bits.append(f"Data pulled {_esc(doc['retrieved_at'])}.")
+    meta_bits.append(f"Showing {doc['n_returned']} of {doc['n_studies']} matching studies.")
+    if doc.get("status_default"):
+        meta_bits.append("Ongoing studies only. Choose Any status to include completed and stopped trials.")
+    body = form_html(sponsor, status, phase, role or "lead", drug=drug) + f"""
+{role_line}
+<p>{' '.join(meta_bits)}</p>
+<p>By phase (all {doc["n_studies"]} matching studies; multi-phase studies count once per phase): {_esc(phase_bits)}</p>
+<p>By status (all {doc["n_studies"]} matching studies): {_esc(status_bits)}</p>
 {triage_summary_html(doc.get("triage_summary"))}
 <table>
-  <caption>ClinicalTrials.gov studies for {_esc(sponsor)}</caption>
+  <caption>ClinicalTrials.gov studies for {_esc(q_label)}</caption>
   <thead>
     <tr>
       <th scope="col">NCT id</th>
@@ -817,12 +936,16 @@ Showing {doc["n_returned"]} of {doc["n_studies"]} matching studies.
   </tbody>
 </table>
 """
-    return html_document(f"Pipeline analysis: {sponsor}", body)
+    return html_document(f"Pipeline analysis: {q_label}", body)
 
 
 def brief_text(doc: dict[str, Any]) -> str:
+    sponsor = doc.get("sponsor_query") or ""
+    drug = doc.get("drug_query") or ""
+    q_label = _query_label(sponsor, drug)
+    role = doc.get("role_filter")
     lines = [
-        f"# Clinical pipeline: {doc['sponsor_query']}",
+        f"# Clinical pipeline: {q_label}",
         "",
         DISCLAIMER,
         "",
@@ -831,31 +954,38 @@ def brief_text(doc: dict[str, Any]) -> str:
         f"Matching studies: {doc['n_studies']}",
         f"Showing: {doc['n_returned']} (recruiting first, then later phase)",
         "Scope: ongoing studies." if doc.get("status_default") else "Scope: the status filter in the query.",
-        ROLE_TEXT[doc.get("role_filter") or "lead"],
     ]
-    if doc["matched_sponsors"]:
+    if drug:
+        lines.append(f"Drug / intervention query: {drug} (ClinicalTrials.gov query.intr, includes synonyms)")
+    if role and role in ROLE_TEXT:
+        lines.append(ROLE_TEXT[role])
+    elif not sponsor:
+        lines.append("Drug-only search across all sponsors; role is null.")
+    if sponsor and doc["matched_sponsors"]:
         lines.append("Matched sponsor(s): " + ", ".join(doc["matched_sponsors"]))
     if doc["n_studies"] == 0:
-        hints = suggestions_for(doc["sponsor_query"])
         lines.append("")
-        lines.append(f"No studies found for {doc['sponsor_query']}.")
-        if hints:
-            lines.append("Did you mean: " + ", ".join(hints))
+        lines.append(f"No studies found for {q_label}.")
+        if sponsor:
+            hints = suggestions_for(sponsor)
+            if hints:
+                lines.append("Did you mean: " + ", ".join(hints))
         return "\n".join(lines) + "\n"
     lines.append("")
-    lines.append("## Phase counts (studies shown)")
+    lines.append(f"## Phase counts (all {doc['n_studies']} matching studies; multi-phase counted once per phase)")
     for key, value in sorted(doc["by_phase"].items()):
         lines.append(f"- {key}: {value}")
     lines.append("")
-    lines.append("## Status counts (studies shown)")
+    lines.append(f"## Status counts (all {doc['n_studies']} matching studies)")
     for key, value in sorted(doc["by_status"].items()):
         lines.append(f"- {key}: {value}")
     lines.append("")
     lines.append("## Studies")
     for study in doc["studies"]:
         phases = ",".join(study["phases"]) or "NA"
+        role_bit = f" — {study['role']}" if study.get("role") else ""
         lines.append(
-            f"- {study['nct_id']} — {study['title']} — {study['status']} — {phases} — {study['role']}"
+            f"- {study['nct_id']} — {study['title']} — {study['status']} — {phases}{role_bit}"
         )
         if study["conditions"]:
             lines.append("  Conditions: " + "; ".join(study["conditions"]))
@@ -881,18 +1011,19 @@ def brief_text(doc: dict[str, Any]) -> str:
 
 
 def error_body(status: int, message: str, sponsor: str, fmt: str, accept: str,
-               role: str = "lead") -> tuple[int, str, bytes]:
+               role: str = "lead", drug: str = "") -> tuple[int, str, bytes]:
     payload = {
         "error": message,
         "source": SOURCE,
         "sponsor_query": sponsor,
+        "drug_query": drug or None,
         "disclaimer": DISCLAIMER,
     }
-    want_html = fmt == "html" or (fmt == "" and "text/html" in accept)
+    want_html = fmt == "html" or (fmt == "" and "text/html" in accept.lower())
     if want_html and status != 400:
         page = html_document(
             "ClinicalTrials.gov is unavailable",
-            form_html(sponsor, role=role) + (
+            form_html(sponsor, role=role, drug=drug) + (
                 "<p>No study list is shown. This site does not invent NCT ids "
                 "when the registry cannot be reached.</p>"
             ),
@@ -922,17 +1053,18 @@ def handle_query(query: dict[str, str], accept: str,
         else default_triage_summary()
     )
     sponsor = checked["sponsor"]
+    drug = checked["drug"]
     fmt = checked["format"]
-    if not sponsor:
-        if fmt in ("json", "brief"):
-            return error_body(400, "sponsor is required", "", fmt, accept)
+    if not sponsor and not drug:
+        if fmt in ("json", "brief") or (fmt == "" and "text/html" not in accept.lower()):
+            return error_body(400, "sponsor or drug is required", "", fmt, accept)
+        err_msg = "Enter a company/sponsor or a drug/intervention." if checked.get("submitted_empty") else ""
         page = html_document(
             "Pipeline analysis",
-            form_html() + (
-                "<p>Pick a company, or type the sponsor name ClinicalTrials.gov uses. "
-                "The list is a shortcut. A name that is not in the list is still searched as you typed it. "
+            form_html(error_msg=err_msg) + (
+                "<p>Pick a company, type a drug or intervention (such as isatuximab or daratumumab), or combine both. "
                 "The default list is ongoing studies. "
-                "The default role is lead sponsor. Collaborator-only trials stay out unless you change the role.</p>"
+                "When a sponsor is entered, the default role is lead sponsor; collaborator-only trials stay out unless you change the role.</p>"
                 + triage_summary_html(triage_summary)
             ),
         )
@@ -949,11 +1081,27 @@ def handle_query(query: dict[str, str], accept: str,
     try:
         payload = fetch_payload(
             sponsor, status_param, checked["phase"], checked["limit"],
-            checked["page_token"], opener=opener, role=checked["role"],
+            checked["page_token"], opener=opener, role=checked["role"], drug=drug,
         )
+        full_counts: dict[str, Any] | None = None
+        if payload.get("nextPageToken") or checked["page_token"]:
+            full_counts = fetch_full_counts(
+                sponsor, drug, status_param, checked["phase"],
+                checked["role"], opener=opener,
+            )
     except UpstreamError as exc:
-        return error_body(exc.status, exc.message, sponsor, fmt, accept, checked["role"])
-    doc = shape_payload(payload, sponsor, _now(), checked["role"])
+        return error_body(exc.status, exc.message, sponsor, fmt, accept, checked["role"], drug=drug)
+    doc = shape_payload(payload, sponsor, _now(), checked["role"], drug_query=drug)
+    doc["page_by_phase"] = dict(doc["by_phase"])
+    doc["page_by_status"] = dict(doc["by_status"])
+    if full_counts is not None:
+        doc["n_studies"] = full_counts["n_studies"]
+        doc["by_phase"] = full_counts["by_phase"]
+        doc["by_status"] = full_counts["by_status"]
+    else:
+        # Single-page result already contains the entire matching set.
+        doc["n_studies"] = doc["n_returned"]
+    doc["counts_of"] = "matching"
     for study in doc["studies"]:
         study["faers_triage"] = match_study_triage(study.get("interventions") or [], triage_index)
     doc["triage_summary"] = triage_summary
@@ -989,19 +1137,34 @@ def openapi_spec() -> dict[str, Any]:
             "/pipeline": {
                 "get": {
                     "operationId": "getPipeline",
-                    "summary": "ClinicalTrials.gov studies for one sponsor",
+                    "summary": "ClinicalTrials.gov studies for a sponsor and/or drug",
+                    "description": (
+                        "At least one of sponsor or drug (alias: intervention) is required. "
+                        "by_phase and by_status cover all matching studies (counts_of is 'matching'); "
+                        "sum(by_status) equals n_studies, multi-phase studies count once per phase in by_phase, "
+                        "and n_studies stays stable across pages."
+                    ),
                     "parameters": [
-                        {"name": "sponsor", "in": "query", "required": True,
+                        {"name": "sponsor", "in": "query", "required": False,
                          "description": (
-                             "Matched against the lead sponsor name unless role says otherwise. "
-                             "A family name that contains the query counts. "
-                             "Not expanded to other companies."
+                             "Required unless drug is given. Matched against the lead sponsor name unless role says otherwise. "
+                             "A family name that contains the query counts. Not expanded to other companies."
                          ),
+                         "schema": {"type": "string"}},
+                        {"name": "drug", "in": "query", "required": False,
+                         "description": (
+                             "Required unless sponsor is given (alias: intervention). Matched against trial interventions "
+                             "via ClinicalTrials.gov query.intr (case-insensitive, includes registry synonyms and brand names). "
+                             "Echoed as drug_query."
+                         ),
+                         "schema": {"type": "string"}},
+                        {"name": "intervention", "in": "query", "required": False,
+                         "description": "Alias for drug.",
                          "schema": {"type": "string"}},
                         {"name": "role", "in": "query", "required": False,
                          "description": (
-                             "Default lead. collaborator is collaborator-only. "
-                             "any is lead or collaborator, the ClinicalTrials.gov sponsor search."
+                             "Default lead when sponsor is given. collaborator is collaborator-only. "
+                             "any is lead or collaborator. Ignored for drug-only searches (study role is null)."
                          ),
                          "schema": {"type": "string", "enum": list(ROLES), "default": "lead"}},
                         {"name": "status", "in": "query", "required": False,
@@ -1018,8 +1181,8 @@ def openapi_spec() -> dict[str, Any]:
                          "schema": {"type": "string", "enum": ["json", "brief", "html"]}},
                     ],
                     "responses": {
-                        "200": {"description": "Studies, an empty match, HTML, or a brief"},
-                        "400": {"description": "Missing sponsor or a bad filter"},
+                        "200": {"description": "Studies with full-set matching counts (counts_of='matching'), an empty match, HTML, or a brief"},
+                        "400": {"description": "Neither sponsor nor drug provided, or a bad filter"},
                         "502": {"description": "ClinicalTrials.gov returned an error"},
                         "503": {"description": "ClinicalTrials.gov did not respond"},
                     },

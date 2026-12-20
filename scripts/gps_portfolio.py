@@ -1193,8 +1193,10 @@ def html_document(title: str, body: str, notice: str = "") -> str:
 </nav>
 <div class="llm-access">
   <strong>LLM / API access.</strong>
+  <a href="/setup">Set it up</a> ·
   <a href="/api">API</a> ·
   <a href="/llms.txt">llms.txt</a> ·
+  <a href="/mcp.md">MCP</a> ·
   <a href="{PATH}.md">Markdown</a>
 </div>
 <main id="main" tabindex="-1">

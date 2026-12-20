@@ -502,6 +502,8 @@ class TriageLabelTests(unittest.TestCase):
             self.assertIn("triage-unclear", html)
             self.assertIn("triage-known-on-label", html)
             self.assertIn("LLM / API access.", html)
+            self.assertIn('href="/setup"', html)
+            self.assertIn('href="/mcp.md"', html)
             self.assertIn("Rash pruritic is a form of the labeled rash.", html)
 
             brief = gp.brief_text(doc)
