@@ -185,7 +185,7 @@ ok(sprintf("portfolio links match deploy/portfolio.live (%s)", if (portfolio_liv
 for (f in c(
   "robots.txt", "sitemap.xml", "llms.txt", "openapi.json",
   "api.md", "chatgpt.md", "mcp.md", "methods.md", "pipeline.md",
-  "accessibility.html", "api.html"
+  "setup.html", "setup.md", "accessibility.html", "api.html"
 )) {
   if (!file.exists(file.path(site, f))) fail("static_site/%s is missing", f)
 }

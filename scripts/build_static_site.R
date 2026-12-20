@@ -152,6 +152,22 @@ site_head <- function(title, description = "", page = "/") {
     .badge-soon { background: #334155; color: #fff; }
     .llm-access { background: #e7eef3; color: #1a2332; padding: .75rem 0; }
     .llm-access a { color: #0b4f6a; }
+    .setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .75rem; margin: 1rem 0 1.5rem; }
+    .setup-card { display: block; background: #fff; border: 2px solid #cbd5e1; border-radius: 6px; padding: .85rem 1rem; text-decoration: none; color: #1a2332; min-height: 44px; }
+    .setup-card:hover { border-color: #0b4f6a; }
+    .setup-card[aria-current="true"] { border-color: #0b4f6a; background: #e7eef3; box-shadow: inset 4px 0 0 #0b4f6a; }
+    .setup-card strong { display: block; color: #0b4f6a; font-size: 1.05rem; }
+    .setup-card span { display: block; color: #334155; font-size: .92rem; margin-top: .2rem; }
+    .setup-section { background: #fff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    .setup-section[hidden] { display: none; }
+    .copy-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; background: #f1f5f9; border: 1px solid #64748b; border-radius: 4px; padding: .55rem .75rem; margin: .5rem 0; max-width: 100%%; }
+    .copy-box code, .copy-box pre { margin: 0; color: #1a2332; background: transparent; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; flex: 1 1 12rem; font-size: .95rem; }
+    .copy-btn { background: #0f4c6e; color: #fff; border: 0; border-radius: 4px; padding: .45rem .85rem; font-size: .92rem; font-weight: 600; cursor: pointer; min-height: 36px; min-width: 64px; }
+    .copy-btn:hover { background: #0b3a54; }
+    .setup-note { color: #334155; font-size: .95rem; }
+    .setup-hyp { display: inline-block; font-size: .85rem; font-weight: 600; color: #334155; margin-top: .15rem; }
+    .setup-all-btn { background: #fff; color: #0b4f6a; border: 1px solid #0b4f6a; border-radius: 4px; padding: .35rem .75rem; font-size: .92rem; font-weight: 600; cursor: pointer; margin-bottom: 1rem; }
+    @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; transition: none !important; } }
     .skip-link { position: absolute; left: 0; top: -3rem; background: #fff; color: #0b4f6a; padding: .5rem 1rem; z-index: 2000; }
     .skip-link:focus { top: 0; }
     footer { background: #f8fafc; padding: 1.5rem 0; text-align: center; color: #334155; font-size: 0.95rem; margin-top: 4rem; }
@@ -171,6 +187,7 @@ llm_banner <- function(md_href) {
 <div class="llm-access">
   <div class="container">
     <strong>LLM / API access.</strong>
+    <a href="/setup">Set it up</a> ·
     <a href="/api">API</a> ·
     <a href="/llms.txt">llms.txt</a> ·
     <a href="/mcp.md">MCP</a> ·
@@ -442,6 +459,7 @@ article_chrome <- function(page) {
 <a class="skip-link" href="#quarto-document-content">Skip to content</a>
 <div class="llm-access">
   <strong>LLM / API access.</strong>
+  <a href="/setup">Set it up</a> ·
   <a href="/api">API</a> ·
   <a href="/llms.txt">llms.txt</a> ·
   <a href="/mcp.md">MCP</a> ·
@@ -529,7 +547,7 @@ check_internal_links <- function() {
   }
   # Known-good built pages (index/articles plus published + standalone)
   known <- c(
-    "index", "articles", "pipeline", "portfolio", "api", "mcp", "accessibility",
+    "index", "articles", "pipeline", "portfolio", "setup", "api", "mcp", "accessibility",
     published$id,
     available_standalone$id
   )
